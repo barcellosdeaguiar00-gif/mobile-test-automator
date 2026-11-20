@@ -24,7 +24,7 @@ flowchart TB
     end
 
     subgraph MOCK["Virtualização de serviço"]
-        WireMock["WireMock<br/>subprocesso JVM standalone<br/>controlado via Admin API REST<br/>passthrough para endpoints não mapeados"]
+        Hoverfly["Hoverfly (modo Spy)<br/>binário único em Go<br/>controlado via API HTTP<br/>passthrough para endpoints não mapeados"]
     end
 
     subgraph GLUE["Cola nativa (pequena, não é o núcleo)"]
@@ -52,9 +52,9 @@ flowchart TB
     Appium --> KotlinHelper
     Appium --> XCUITestDriver
 
-    ExecCore --> WireMock
-    WireMock -. passthrough .-> AndroidApp
-    WireMock -. passthrough .-> IOSApp
+    ExecCore --> Hoverfly
+    Hoverfly -. passthrough .-> AndroidApp
+    Hoverfly -. passthrough .-> IOSApp
 
     KotlinHelper --> AndroidApp
     XCUITestDriver --> IOSApp
@@ -69,6 +69,16 @@ flowchart TB
    - **Núcleo de execução**, 100% determinístico — nenhuma IA decide nada durante a rodada de testes.
    - **IA de triagem**, só depois de uma falha, pra classificar seletor quebrado vs. regressão real.
 3. **Motor de teste:** Maestro é o caminho principal (YAML único para Android/iOS); Appium entra como fallback quando o Maestro não cobre o caso.
-4. **Virtualização de serviço:** WireMock roda como subprocesso JVM (o runner Android já tem JVM via Gradle), controlado pela Admin API REST do orquestrador, com passthrough para o serviço real quando a rota não está mapeada.
+4. **Virtualização de serviço:** Hoverfly roda como binário único em Go (sem dependência de JVM), controlado via API HTTP pelo orquestrador, em modo Spy — serve o que está simulado e repassa (passthrough) para o serviço real quando a rota não está mapeada.
 5. **Cola nativa:** pequenos componentes que vivem fora do TS — um helper Kotlin para Android (só se o `adb`/UIAutomator2 não bastar) e o driver XCUITest já existente do Appium para iOS (evitando escrever um WebDriverAgent do zero).
 6. **Apps sob teste:** o app Android (Compose) e o app iOS (SwiftUI) do time, inalterados pelo produto — só instrumentados externamente.
+
+## Modelo de distribuição/integração
+
+O produto **não é clonado** pelos times adotantes. Cada time integra o `mobile-test-automator` ao próprio repositório do app, da mesma forma que qualquer dependência de CI:
+
+1. **Instala o CLI** como dependência do projeto (ex. `npm install`/`npx mobile-test-automator`), incluindo o wizard de setup (`npx mobile-test-automator init login`).
+2. **Referencia a GitHub Action publicada** (`uses: ...`) no workflow do próprio repo, seguindo o exemplo de workflow reusável fornecido pelo produto (jobs paralelos `ubuntu-latest`/`macos-15` descritos acima).
+3. **Mantém os artefatos de teste no próprio repo**: specs Maestro (gerados pela camada de IA e revisados via PR), config de `preflight: login`, e qualquer simulação Hoverfly específica do app.
+
+Ou seja, o produto se distribui como **pacote + Action**, não como código-fonte a ser copiado — o repo `mobile-test-automator` é o único lugar onde o motor/orquestrador evolui; os times consomem versões publicadas dele.
