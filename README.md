@@ -43,4 +43,4 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 
 ## Status
 
-Decisões de arquitetura fechadas (2026-11-20); scaffold inicial do orquestrador (CLI, config, wrappers de Maestro/Hoverfly, GitHub Action) em andamento em `src/`.
+Decisões de arquitetura fechadas (2026-11-20); scaffold inicial do orquestrador (CLI, config, wrappers de Maestro/Hoverfly, GitHub Action) em andamento em `src/`. Pendências conhecidas: [`docs/next-steps.md`](docs/next-steps.md).
