@@ -1,0 +1,16 @@
+name: 'Mobile Test Automator'
+description: 'Runs a Maestro flow via mobile-test-automator'
+inputs:
+  flow-path:
+    description: 'Path to the Maestro flow file to run'
+    required: true
+  config-path:
+    description: 'Path to the mobile-test-automator config file'
+    required: false
+    default: 'mobile-test-automator.config.json'
+outputs:
+  passed:
+    description: 'Whether the flow passed ("true"/"false")'
+runs:
+  using: 'node20'
+  main: 'dist/action-entry.js'
