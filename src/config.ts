@@ -43,6 +43,13 @@ const hoverflySchema = z.object({
   androidProxy: z.boolean().optional(),
 });
 
+const aiSchema = z.object({
+  provider: z.enum(["anthropic", "openai"]).optional(),
+  model: z.string().min(1).optional(),
+  apiKeyEnv: z.string().min(1).optional(),
+  baseUrl: z.string().min(1).optional(),
+});
+
 export const configSchema = z.object({
   preflight: z
     .object({
@@ -50,6 +57,7 @@ export const configSchema = z.object({
     })
     .optional(),
   hoverfly: hoverflySchema.optional(),
+  ai: aiSchema.optional(),
 });
 
 export type InjectConfig = z.infer<typeof injectSchema>;
@@ -58,6 +66,7 @@ export type UiLoginConfig = z.infer<typeof uiLoginSchema>;
 export type LoginConfig = z.infer<typeof loginSchema>;
 export type PreflightConfig = NonNullable<z.infer<typeof configSchema>["preflight"]>;
 export type HoverflyConfig = z.infer<typeof hoverflySchema>;
+export type AiConfig = z.infer<typeof aiSchema>;
 export type Config = z.infer<typeof configSchema>;
 
 export function loadConfig(path = "mobile-test-automator.config.json"): Config {

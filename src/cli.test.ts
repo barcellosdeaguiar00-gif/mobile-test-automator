@@ -3,8 +3,20 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run } from "./cli.js";
+import {
+  buildProgram,
+  generateCommand,
+  run,
+  triageCommand,
+} from "./cli.js";
 import { writeConfig, type Config } from "./config.js";
+import type {
+  AiProviderName,
+  CreateProviderOptions,
+  LlmProvider,
+} from "./ai/provider.js";
+import type { GenerateFlowOptions, GenerateFlowResult } from "./ai/generate.js";
+import type { TriageOptions, TriageResult } from "./ai/triage.js";
 
 function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "mta-cli-test-"));
@@ -236,4 +248,324 @@ test("run() respects skipHoverfly and skipPreflight options", async () => {
     assert.equal(hoverflyCreated, false);
     assert.equal(preflightCalled, false);
   });
+});
+
+function createStubProvider(
+  name: AiProviderName = "anthropic",
+  model = "claude-sonnet-4-20250514",
+): LlmProvider {
+  return {
+    name,
+    model,
+    complete: async () => {
+      throw new Error("Stub provider complete() should not be called in CLI unit tests");
+    },
+  };
+}
+
+test("generateCommand() flows config.ai and preflight.login.envVar through when overrides are omitted", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login",
+            tokenPath: "data.token",
+            envVar: "AUTH_SESSION_TOKEN",
+          },
+        },
+        ai: {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          apiKeyEnv: "CUSTOM_OPENAI_KEY",
+          baseUrl: "https://llm.internal.example",
+        },
+      },
+      configPath,
+    );
+
+    let capturedProviderOpts: CreateProviderOptions | undefined;
+    let capturedGenerateOpts: GenerateFlowOptions | undefined;
+    let capturedProvider: LlmProvider | undefined;
+    const expectedResult: GenerateFlowResult = {
+      yaml: "appId: com.example.app\n---\n- launchApp\n",
+      attempts: 1,
+      model: "gpt-4o-mini",
+      provider: "openai",
+      outputPath: "flows/generated.yaml",
+    };
+
+    const result = await generateCommand(
+      {
+        appId: "com.example.app",
+        story: "User logs in and sees dashboard",
+        screenshotPath: "screen.png",
+        hierarchyPath: "tree.xml",
+        exampleFlowPath: "flows/example.yaml",
+        outputPath: "flows/generated.yaml",
+        maxAttempts: 3,
+        configPath,
+        quiet: true,
+      },
+      {
+        createProvider: (opts) => {
+          capturedProviderOpts = opts;
+          return createStubProvider(opts?.provider ?? "openai", opts?.model ?? "gpt-4o-mini");
+        },
+        generateFn: async (opts, provider) => {
+          capturedGenerateOpts = opts;
+          capturedProvider = provider;
+          return expectedResult;
+        },
+      },
+    );
+
+    assert.deepEqual(capturedProviderOpts, {
+      provider: "openai",
+      model: "gpt-4o-mini",
+      apiKeyEnv: "CUSTOM_OPENAI_KEY",
+      baseUrl: "https://llm.internal.example",
+    });
+    assert.deepEqual(capturedGenerateOpts, {
+      appId: "com.example.app",
+      story: "User logs in and sees dashboard",
+      screenshotPath: "screen.png",
+      hierarchyPath: "tree.xml",
+      exampleFlowPath: "flows/example.yaml",
+      preflightEnvVar: "AUTH_SESSION_TOKEN",
+      outputPath: "flows/generated.yaml",
+      maxAttempts: 3,
+    });
+    assert.equal(capturedProvider?.name, "openai");
+    assert.equal(capturedProvider?.model, "gpt-4o-mini");
+    assert.deepEqual(result, expectedResult);
+  });
+});
+
+test("generateCommand() lets CLI overrides take precedence over config", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login",
+            tokenPath: "token",
+            envVar: "CONFIG_TOKEN",
+          },
+        },
+        ai: {
+          provider: "openai",
+          model: "gpt-4o",
+          apiKeyEnv: "CONFIG_KEY",
+          baseUrl: "https://config.example.com",
+        },
+      },
+      configPath,
+    );
+
+    let capturedProviderOpts: CreateProviderOptions | undefined;
+    let capturedGenerateOpts: GenerateFlowOptions | undefined;
+
+    await generateCommand(
+      {
+        appId: "com.example.app",
+        story: "Checkout flow",
+        preflightEnvVar: "CLI_TOKEN",
+        provider: "anthropic",
+        model: "claude-sonnet-4-20250514",
+        apiKeyEnv: "CLI_KEY",
+        baseUrl: "https://cli.example.com",
+        configPath,
+        quiet: true,
+      },
+      {
+        createProvider: (opts) => {
+          capturedProviderOpts = opts;
+          return createStubProvider("anthropic", opts?.model);
+        },
+        generateFn: async (opts) => {
+          capturedGenerateOpts = opts;
+          return {
+            yaml: "appId: com.example.app\n---\n- launchApp",
+            attempts: 1,
+            model: "claude-sonnet-4-20250514",
+            provider: "anthropic",
+          };
+        },
+      },
+    );
+
+    assert.deepEqual(capturedProviderOpts, {
+      provider: "anthropic",
+      model: "claude-sonnet-4-20250514",
+      apiKeyEnv: "CLI_KEY",
+      baseUrl: "https://cli.example.com",
+    });
+    assert.equal(capturedGenerateOpts?.preflightEnvVar, "CLI_TOKEN");
+  });
+});
+
+test("generateCommand() rejects an invalid provider override", async () => {
+  let providerCalled = false;
+  let generateCalled = false;
+
+  await assert.rejects(
+    () =>
+      generateCommand(
+        {
+          appId: "com.example.app",
+          story: "Checkout",
+          provider: "gemini" as AiProviderName,
+          quiet: true,
+        },
+        {
+          createProvider: () => {
+            providerCalled = true;
+            return createStubProvider();
+          },
+          generateFn: async () => {
+            generateCalled = true;
+            return {
+              yaml: "appId: com.example.app\n---\n- launchApp",
+              attempts: 1,
+              model: "m",
+              provider: "anthropic",
+            };
+          },
+        },
+      ),
+    /Invalid AI provider "gemini", expected "anthropic" or "openai"/,
+  );
+
+  assert.equal(providerCalled, false);
+  assert.equal(generateCalled, false);
+});
+
+test("triageCommand() merges config.ai, applies CLI overrides, and propagates result", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      {
+        ai: {
+          provider: "anthropic",
+          model: "claude-sonnet-4-20250514",
+          apiKeyEnv: "CONFIG_ANTHROPIC_KEY",
+          baseUrl: "https://anthropic.internal",
+        },
+      },
+      configPath,
+    );
+
+    let capturedProviderOpts: CreateProviderOptions | undefined;
+    let capturedTriageOpts: TriageOptions | undefined;
+    let capturedProvider: LlmProvider | undefined;
+
+    const expectedResult: TriageResult = {
+      report: {
+        classification: "broken_selector",
+        confidence: "high",
+        summary: "Submit button testTag changed",
+        rootCause: "testTag renamed from submit_btn to checkout_submit",
+        failedStep: "tapOn: submit_btn",
+      },
+      markdown: "## AI Failure Triage Report\n",
+      model: "gpt-4o",
+      provider: "openai",
+      artifactsCollected: {
+        images: ["after.png"],
+        textFiles: ["junit.xml"],
+      },
+      outputPath: "reports/triage.md",
+      jsonOutputPath: "reports/triage.json",
+    };
+
+    const result = await triageCommand(
+      {
+        flowPath: "flows/checkout.yaml",
+        debugDir: "debug/",
+        beforeScreenshotPath: "before.png",
+        afterScreenshotPath: "after.png",
+        beforeHierarchyPath: "before.xml",
+        afterHierarchyPath: "after.xml",
+        junitPath: "junit.xml",
+        outputPath: "reports/triage.md",
+        jsonOutputPath: "reports/triage.json",
+        configPath,
+        provider: "openai",
+        model: "gpt-4o",
+        quiet: true,
+      },
+      {
+        createProvider: (opts) => {
+          capturedProviderOpts = opts;
+          return createStubProvider(opts?.provider ?? "openai", opts?.model ?? "gpt-4o");
+        },
+        triageFn: async (opts, provider) => {
+          capturedTriageOpts = opts;
+          capturedProvider = provider;
+          return expectedResult;
+        },
+      },
+    );
+
+    assert.deepEqual(capturedProviderOpts, {
+      provider: "openai",
+      model: "gpt-4o",
+      apiKeyEnv: "CONFIG_ANTHROPIC_KEY",
+      baseUrl: "https://anthropic.internal",
+    });
+    assert.deepEqual(capturedTriageOpts, {
+      flowPath: "flows/checkout.yaml",
+      debugDir: "debug/",
+      beforeScreenshotPath: "before.png",
+      afterScreenshotPath: "after.png",
+      beforeHierarchyPath: "before.xml",
+      afterHierarchyPath: "after.xml",
+      junitPath: "junit.xml",
+      outputPath: "reports/triage.md",
+      jsonOutputPath: "reports/triage.json",
+    });
+    assert.equal(capturedProvider?.name, "openai");
+    assert.equal(capturedProvider?.model, "gpt-4o");
+    assert.deepEqual(result, expectedResult);
+  });
+});
+
+test("triageCommand() rejects an invalid provider override", async () => {
+  await assert.rejects(
+    () =>
+      triageCommand({
+        flowPath: "flows/checkout.yaml",
+        provider: "bad-provider" as AiProviderName,
+        quiet: true,
+      }),
+    /Invalid AI provider "bad-provider", expected "anthropic" or "openai"/,
+  );
+});
+
+test("CLI generate rejects invalid --max-attempts values", async () => {
+  for (const invalidValue of ["0", "-2", "1.5", "abc"]) {
+    const program = buildProgram();
+    program.exitOverride();
+    await assert.rejects(
+      () =>
+        program.parseAsync(
+          [
+            "generate",
+            "--app-id",
+            "com.example.app",
+            "--story",
+            "Login",
+            "--max-attempts",
+            invalidValue,
+          ],
+          { from: "user" },
+        ),
+      /Invalid --max-attempts/,
+    );
+  }
 });

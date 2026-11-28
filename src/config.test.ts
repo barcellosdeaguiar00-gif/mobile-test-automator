@@ -129,3 +129,45 @@ test("loadConfig throws clear errors on missing file or invalid JSON", () => {
     rmSync(badJsonPath, { force: true });
   }
 });
+
+test("ai config round-trips cleanly with minimal and full fields", () => {
+  const minimalPath = tmpConfigPath();
+  const minimalConfig: Config = {
+    ai: {
+      provider: "anthropic",
+    },
+  };
+  const fullPath = tmpConfigPath();
+  const fullConfig: Config = {
+    ai: {
+      provider: "openai",
+      model: "gpt-4o",
+      apiKeyEnv: "CUSTOM_OPENAI_KEY",
+      baseUrl: "https://llm.internal.example.com",
+    },
+  };
+  try {
+    writeConfig(minimalConfig, minimalPath);
+    assert.deepEqual(loadConfig(minimalPath), minimalConfig);
+
+    writeConfig(fullConfig, fullPath);
+    assert.deepEqual(loadConfig(fullPath), fullConfig);
+  } finally {
+    rmSync(minimalPath, { force: true });
+    rmSync(fullPath, { force: true });
+  }
+});
+
+test("ai config with unsupported provider throws", () => {
+  const path = tmpConfigPath();
+  const invalid = {
+    ai: {
+      provider: "gemini",
+    },
+  };
+  try {
+    assert.throws(() => writeConfig(invalid as unknown as Config, path));
+  } finally {
+    rmSync(path, { force: true });
+  }
+});

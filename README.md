@@ -45,4 +45,4 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 
 ## Status
 
-Núcleo do orquestrador implementado em `src/` (CLI, config, `preflight` `api`/`ui`, helpers de dispositivo `adb`/`simctl`/CA cert, wrappers de Maestro/Hoverfly, GitHub Action e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).
+Núcleo do orquestrador e Camada de IA implementados em `src/` (CLI com `init login`, `run`, `generate`, `triage`, `device trust-cert|proxy-set|proxy-clear`; `preflight` `api`/`ui`; wrappers de Maestro/Hoverfly; providers multimodais Anthropic/OpenAI sem SDKs extras; GitHub Action e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).

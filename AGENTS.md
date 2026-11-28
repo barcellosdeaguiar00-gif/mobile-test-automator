@@ -19,7 +19,10 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `src/device.ts` / `src/device.test.ts` | Native Android (`adb` + `openssl`) & iOS (`xcrun simctl`) helpers: `openDeepLink`, `trustCaCert`, `setAndroidProxy`, `clearAndroidProxy`. |
 | `src/maestro.ts` / `src/maestro.test.ts` | Maestro CLI wrapper (`buildMaestroArgs`, `runMaestroFlow`) supporting `-e`, `--device`, `--format junit --output`, `--debug-output`, tags. |
 | `src/hoverfly.ts` / `src/hoverfly.test.ts` | `HoverflyController` (Spy mode lifecycle, health polling, `setSimulation`, `loadSimulationFile`, `clearSimulation`). |
-| `src/cli.ts` / `src/cli.test.ts` | Commander CLI (`init login`, `run`, `device trust-cert|proxy-set|proxy-clear`) and core `run()` orchestrator. |
+| `src/cli.ts` / `src/cli.test.ts` | Commander CLI (`init login`, `run`, `generate`, `triage`, `device trust-cert\|proxy-set\|proxy-clear`) and core `run()` orchestrator. |
+| `src/ai/provider.ts` / `src/ai/provider.test.ts` | Zero-dependency multimodal LLM provider interface (`anthropic` + `openai` via Node 20 `fetch`), `normalizeBaseUrl`, bounded UTF-8 prefix reader, and `loadImageAsContentPart`. |
+| `src/ai/generate.ts` / `src/ai/generate.test.ts` | Offline Maestro YAML generator (`generateMaestroFlow`, `extractYamlBlock`, `validateMaestroFlowYaml`) with structural validation + repair loop. |
+| `src/ai/triage.ts` / `src/ai/triage.test.ts` | Async post-failure triage (`triageFailure`, `collectDebugArtifacts`, `formatTriageMarkdown`, `triageReportSchema`) — strictly read-only on test flows, outputs Markdown/JSON reports for human PR review. |
 | `src/action-entry.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`. |
 | `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
 | `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |

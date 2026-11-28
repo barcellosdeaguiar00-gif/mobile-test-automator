@@ -5,6 +5,13 @@ import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { loadConfig, writeConfig, type Config, type LoginConfig } from "./config.js";
 import {
+  createProviderFromConfig,
+  type AiProviderName,
+  type LlmProvider,
+} from "./ai/provider.js";
+import { generateMaestroFlow, type GenerateFlowResult } from "./ai/generate.js";
+import { triageFailure, type TriageResult } from "./ai/triage.js";
+import {
   clearAndroidProxy,
   setAndroidProxy,
   trustCaCert,
@@ -53,6 +60,104 @@ export interface RunDependencies {
   preflightDeps?: PreflightDependencies;
   setAndroidProxyFn?: typeof setAndroidProxy;
   clearAndroidProxyFn?: typeof clearAndroidProxy;
+}
+
+export interface GenerateCommandOptions {
+  appId: string;
+  story: string;
+  screenshotPath?: string;
+  hierarchyPath?: string;
+  exampleFlowPath?: string;
+  preflightEnvVar?: string;
+  outputPath?: string;
+  maxAttempts?: number;
+  configPath?: string;
+  provider?: AiProviderName;
+  model?: string;
+  apiKeyEnv?: string;
+  baseUrl?: string;
+  /** Suppress writing YAML or status messages to stdout (useful in unit tests). */
+  quiet?: boolean;
+}
+
+export interface GenerateCommandDependencies {
+  createProvider?: typeof createProviderFromConfig;
+  generateFn?: typeof generateMaestroFlow;
+}
+
+export interface TriageCommandOptions {
+  flowPath: string;
+  debugDir?: string;
+  beforeScreenshotPath?: string;
+  afterScreenshotPath?: string;
+  beforeHierarchyPath?: string;
+  afterHierarchyPath?: string;
+  junitPath?: string;
+  outputPath?: string;
+  jsonOutputPath?: string;
+  configPath?: string;
+  provider?: AiProviderName;
+  model?: string;
+  apiKeyEnv?: string;
+  baseUrl?: string;
+  /** Suppress writing Markdown or status messages to stdout (useful in unit tests). */
+  quiet?: boolean;
+}
+
+export interface TriageCommandDependencies {
+  createProvider?: typeof createProviderFromConfig;
+  triageFn?: typeof triageFailure;
+}
+
+function loadOptionalConfig(configPath?: string): Config {
+  if (configPath) {
+    return loadConfig(configPath);
+  }
+  if (existsSync(DEFAULT_CONFIG_PATH)) {
+    return loadConfig(DEFAULT_CONFIG_PATH);
+  }
+  return {};
+}
+
+function parseAiProvider(provider: string | undefined): AiProviderName | undefined {
+  if (provider === undefined) return undefined;
+  if (provider === "anthropic" || provider === "openai") {
+    return provider;
+  }
+  throw new Error(
+    `Invalid AI provider "${provider}", expected "anthropic" or "openai"`,
+  );
+}
+
+function createConfiguredAiProvider(
+  options: {
+    provider?: AiProviderName;
+    model?: string;
+    apiKeyEnv?: string;
+    baseUrl?: string;
+  },
+  config: Config,
+  createProvider: typeof createProviderFromConfig = createProviderFromConfig,
+): LlmProvider {
+  const providerOverride = parseAiProvider(options.provider);
+  return createProvider({
+    provider: providerOverride ?? config.ai?.provider,
+    model: options.model ?? config.ai?.model,
+    apiKeyEnv: options.apiKeyEnv ?? config.ai?.apiKeyEnv,
+    baseUrl: options.baseUrl ?? config.ai?.baseUrl,
+  });
+}
+
+function parsePositiveInt(value: string, optionName: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${optionName} "${value}", expected a positive integer`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error(`Invalid ${optionName} "${value}", expected a positive integer`);
+  }
+  return parsed;
 }
 
 export async function initLogin(configPath = DEFAULT_CONFIG_PATH): Promise<void> {
@@ -154,12 +259,7 @@ export async function run(
       ? { configPath: configPathOrOptions }
       : (configPathOrOptions ?? {});
 
-  let config: Config = {};
-  if (options.configPath) {
-    config = loadConfig(options.configPath);
-  } else if (existsSync(DEFAULT_CONFIG_PATH)) {
-    config = loadConfig(DEFAULT_CONFIG_PATH);
-  }
+  const config = loadOptionalConfig(options.configPath);
 
   // 1. Pre-flight runs BEFORE Hoverfly starts so auth always hits the real backend directly.
   let preflightEnv: Record<string, string> = {};
@@ -273,7 +373,91 @@ function splitTags(value: string | undefined): string[] | undefined {
   return tags.length > 0 ? tags : undefined;
 }
 
-function buildProgram(): Command {
+export async function generateCommand(
+  options: GenerateCommandOptions,
+  deps: GenerateCommandDependencies = {},
+): Promise<GenerateFlowResult> {
+  const config = loadOptionalConfig(options.configPath);
+  const configPreflightEnvVar =
+    config.preflight?.login.mode === "api"
+      ? config.preflight.login.envVar
+      : undefined;
+
+  const provider = createConfiguredAiProvider(
+    options,
+    config,
+    deps.createProvider,
+  );
+  const generateFn = deps.generateFn ?? generateMaestroFlow;
+
+  const result = await generateFn(
+    {
+      appId: options.appId,
+      story: options.story,
+      screenshotPath: options.screenshotPath,
+      hierarchyPath: options.hierarchyPath,
+      exampleFlowPath: options.exampleFlowPath,
+      preflightEnvVar: options.preflightEnvVar ?? configPreflightEnvVar,
+      outputPath: options.outputPath,
+      maxAttempts: options.maxAttempts,
+    },
+    provider,
+  );
+
+  if (!options.quiet) {
+    if (options.outputPath) {
+      console.log(
+        `Wrote Maestro flow to ${result.outputPath ?? options.outputPath} (${result.provider}/${result.model}, ${result.attempts} attempt(s))`,
+      );
+    } else {
+      process.stdout.write(`${result.yaml}\n`);
+    }
+  }
+
+  return result;
+}
+
+export async function triageCommand(
+  options: TriageCommandOptions,
+  deps: TriageCommandDependencies = {},
+): Promise<TriageResult> {
+  const config = loadOptionalConfig(options.configPath);
+  const provider = createConfiguredAiProvider(
+    options,
+    config,
+    deps.createProvider,
+  );
+  const triageFn = deps.triageFn ?? triageFailure;
+
+  const result = await triageFn(
+    {
+      flowPath: options.flowPath,
+      debugDir: options.debugDir,
+      beforeScreenshotPath: options.beforeScreenshotPath,
+      afterScreenshotPath: options.afterScreenshotPath,
+      beforeHierarchyPath: options.beforeHierarchyPath,
+      afterHierarchyPath: options.afterHierarchyPath,
+      junitPath: options.junitPath,
+      outputPath: options.outputPath,
+      jsonOutputPath: options.jsonOutputPath,
+    },
+    provider,
+  );
+
+  if (!options.quiet) {
+    if (options.outputPath) {
+      console.log(
+        `Triage classification: ${result.report.classification} (${result.report.confidence}) — wrote ${result.outputPath ?? options.outputPath}`,
+      );
+    } else {
+      process.stdout.write(result.markdown);
+    }
+  }
+
+  return result;
+}
+
+export function buildProgram(): Command {
   const program = new Command();
   program
     .name("mobile-test-automator")
@@ -387,6 +571,116 @@ function buildProgram(): Command {
       await clearAndroidProxy({ device: opts.device });
       console.log("Cleared Android HTTP proxy");
     });
+
+  program
+    .command("generate")
+    .requiredOption("--app-id <id>", "Target application ID (packageName or bundleId)")
+    .requiredOption(
+      "--story <textOrFile>",
+      "User story or acceptance criteria (prefix with @ to read from file)",
+    )
+    .option("--screenshot <path>", "Path to screen screenshot (.png, .jpg, .jpeg, .webp, .gif)")
+    .option("--hierarchy <path>", "Path to accessibility hierarchy dump")
+    .option("--example <path>", "Path to reference Maestro YAML flow example")
+    .option("--preflight-env <name>", "Environment variable name for preflight auth token")
+    .option("-o, --out <path>", "Write generated Maestro YAML flow to path")
+    .option("-c, --config <path>", "Path to mobile-test-automator config file")
+    .option("--provider <provider>", "AI provider (anthropic or openai)")
+    .option("--model <model>", "Override LLM model name")
+    .option("--api-key-env <envVar>", "Override environment variable holding API key")
+    .option("--base-url <url>", "Override LLM API base URL")
+    .option("--max-attempts <n>", "Maximum generation + repair attempts (positive integer)")
+    .description("Offline AI generation of a deterministic Maestro YAML flow for PR review")
+    .action(
+      async (opts: {
+        appId: string;
+        story: string;
+        screenshot?: string;
+        hierarchy?: string;
+        example?: string;
+        preflightEnv?: string;
+        out?: string;
+        config?: string;
+        provider?: string;
+        model?: string;
+        apiKeyEnv?: string;
+        baseUrl?: string;
+        maxAttempts?: string;
+      }) => {
+        const maxAttempts =
+          opts.maxAttempts !== undefined
+            ? parsePositiveInt(opts.maxAttempts, "--max-attempts")
+            : undefined;
+        await generateCommand({
+          appId: opts.appId,
+          story: opts.story,
+          screenshotPath: opts.screenshot,
+          hierarchyPath: opts.hierarchy,
+          exampleFlowPath: opts.example,
+          preflightEnvVar: opts.preflightEnv,
+          outputPath: opts.out,
+          configPath: opts.config,
+          provider: opts.provider as AiProviderName | undefined,
+          model: opts.model,
+          apiKeyEnv: opts.apiKeyEnv,
+          baseUrl: opts.baseUrl,
+          maxAttempts,
+        });
+      },
+    );
+
+  program
+    .command("triage")
+    .requiredOption("-f, --flow <flowPath>", "Path to failed Maestro YAML flow")
+    .option("--debug-dir <dir>", "Path to Maestro --debug-output directory")
+    .option("--before-screenshot <path>", "Path to pre-failure screenshot")
+    .option("--after-screenshot <path>", "Path to post-failure screenshot")
+    .option("--before-hierarchy <path>", "Path to pre-failure UI hierarchy dump")
+    .option("--after-hierarchy <path>", "Path to post-failure UI hierarchy dump")
+    .option("--junit <path>", "Path to JUnit XML report")
+    .option("-o, --out <path>", "Write Markdown triage report to path")
+    .option("--json-out <path>", "Write structured JSON triage report to path")
+    .option("-c, --config <path>", "Path to mobile-test-automator config file")
+    .option("--provider <provider>", "AI provider (anthropic or openai)")
+    .option("--model <model>", "Override LLM model name")
+    .option("--api-key-env <envVar>", "Override environment variable holding API key")
+    .option("--base-url <url>", "Override LLM API base URL")
+    .description("Async post-failure AI triage of a failed Maestro flow and debug artifacts")
+    .action(
+      async (opts: {
+        flow: string;
+        debugDir?: string;
+        beforeScreenshot?: string;
+        afterScreenshot?: string;
+        beforeHierarchy?: string;
+        afterHierarchy?: string;
+        junit?: string;
+        out?: string;
+        jsonOut?: string;
+        config?: string;
+        provider?: string;
+        model?: string;
+        apiKeyEnv?: string;
+        baseUrl?: string;
+      }) => {
+        await triageCommand({
+          flowPath: opts.flow,
+          debugDir: opts.debugDir,
+          beforeScreenshotPath: opts.beforeScreenshot,
+          afterScreenshotPath: opts.afterScreenshot,
+          beforeHierarchyPath: opts.beforeHierarchy,
+          afterHierarchyPath: opts.afterHierarchy,
+          junitPath: opts.junit,
+          outputPath: opts.out,
+          jsonOutputPath: opts.jsonOut,
+          configPath: opts.config,
+          provider: opts.provider as AiProviderName | undefined,
+          model: opts.model,
+          apiKeyEnv: opts.apiKeyEnv,
+          baseUrl: opts.baseUrl,
+        });
+      },
+    );
 
   return program;
 }
