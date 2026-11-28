@@ -20,7 +20,9 @@ import {
 import {
   captureDeviceLogs,
   clearAndroidProxy,
+  clearMacProxy,
   setAndroidProxy,
+  setMacProxy,
   trustCaCert,
   type Platform,
 } from "./device.js";
@@ -65,6 +67,8 @@ export interface RunOptions {
   skipHoverfly?: boolean;
   skipPreflight?: boolean;
   androidProxy?: boolean;
+  iosProxy?: boolean;
+  iosNetworkService?: string;
   reportPath?: string;
   reportJsonPath?: string;
   triageOnFailure?: boolean;
@@ -91,6 +95,8 @@ export interface RunDependencies {
   preflightDeps?: PreflightDependencies;
   setAndroidProxyFn?: typeof setAndroidProxy;
   clearAndroidProxyFn?: typeof clearAndroidProxy;
+  setMacProxyFn?: typeof setMacProxy;
+  clearMacProxyFn?: typeof clearMacProxy;
   captureDeviceLogsFn?: typeof captureDeviceLogs;
   createProvider?: typeof createProviderFromConfig;
   triageFn?: typeof triageFailure;
@@ -335,6 +341,8 @@ export async function run(
   let hoverflyEnabled = !options.skipHoverfly;
   let simulationPath = options.simulationPath;
   let manageAndroidProxy = hoverflyEnabled && (options.androidProxy ?? false);
+  let manageMacProxy =
+    hoverflyEnabled && options.platform === "ios" && (options.iosProxy ?? false);
   let maestroResult: MaestroResult | undefined;
   let capturedDeviceLogPath: string | undefined;
   let orchestrationError: unknown;
@@ -355,6 +363,10 @@ export async function run(
     manageAndroidProxy =
       hoverflyEnabled &&
       (options.androidProxy ?? config.hoverfly?.androidProxy ?? false);
+    manageMacProxy =
+      hoverflyEnabled &&
+      options.platform === "ios" &&
+      (options.iosProxy ?? config.hoverfly?.iosProxy ?? false);
 
     // 1. Pre-flight runs BEFORE Hoverfly starts so auth always hits the real backend directly.
     let preflightEnv: Record<string, string> = {};
@@ -385,16 +397,23 @@ export async function run(
     let hoverfly:
       | Pick<HoverflyController, "start" | "stop" | "loadSimulationFile" | "proxyPort">
       | undefined;
-    let proxyConfigured = false;
+    let proxyConfigured: "android" | "mac" | undefined;
     let cleanedUp = false;
 
     const cleanup = async (): Promise<void> => {
       if (cleanedUp) return;
       cleanedUp = true;
-      if (proxyConfigured) {
+      if (proxyConfigured === "android") {
         const clearProxyFn = deps.clearAndroidProxyFn ?? clearAndroidProxy;
         try {
           await clearProxyFn({ device: options.device });
+        } catch {
+          // Best-effort cleanup so Hoverfly still stops.
+        }
+      } else if (proxyConfigured === "mac") {
+        const clearProxyFn = deps.clearMacProxyFn ?? clearMacProxy;
+        try {
+          await clearProxyFn({ networkService: options.iosNetworkService ?? config.hoverfly?.iosNetworkService });
         } catch {
           // Best-effort cleanup so Hoverfly still stops.
         }
@@ -430,7 +449,14 @@ export async function run(
       if (hoverfly && manageAndroidProxy) {
         const setProxyFn = deps.setAndroidProxyFn ?? setAndroidProxy;
         await setProxyFn({ port: hoverfly.proxyPort, device: options.device });
-        proxyConfigured = true;
+        proxyConfigured = "android";
+      } else if (hoverfly && manageMacProxy) {
+        const setProxyFn = deps.setMacProxyFn ?? setMacProxy;
+        await setProxyFn({
+          port: hoverfly.proxyPort,
+          networkService: options.iosNetworkService ?? config.hoverfly?.iosNetworkService,
+        });
+        proxyConfigured = "mac";
       }
 
       const runMaestroFn = deps.runMaestroFn ?? runMaestroFlow;
@@ -600,6 +626,12 @@ export async function run(
         options.androidProxy !== undefined ||
         config.hoverfly?.androidProxy !== undefined)
         ? { androidProxy: manageAndroidProxy }
+        : {}),
+      ...(hoverflyEnabled &&
+      (manageMacProxy ||
+        options.iosProxy !== undefined ||
+        config.hoverfly?.iosProxy !== undefined)
+        ? { iosProxy: manageMacProxy }
         : {}),
     },
     ...(maestroReport !== undefined ? { maestro: maestroReport } : {}),
@@ -887,6 +919,8 @@ export function buildProgram(): Command {
     .option("--include-tags <tags>", "Comma-separated Maestro tags to include")
     .option("--exclude-tags <tags>", "Comma-separated Maestro tags to exclude")
     .option("--android-proxy", "Route Android emulator HTTP proxy through Hoverfly after preflight")
+    .option("--ios-proxy", "Route the host macOS proxy (used by the iOS Simulator) through Hoverfly after preflight")
+    .option("--ios-network-service <name>", "macOS network service to configure for --ios-proxy (default: Wi-Fi)")
     .option("--no-hoverfly", "Skip starting Hoverfly proxy")
     .option("--no-preflight", "Skip preflight login step")
     .option("--report <path>", "Write Markdown execution report (generated on pass, fail, and error)")
@@ -912,6 +946,8 @@ export function buildProgram(): Command {
           includeTags?: string;
           excludeTags?: string;
           androidProxy?: boolean;
+          iosProxy?: boolean;
+          iosNetworkService?: string;
           hoverfly: boolean;
           preflight: boolean;
           report?: string;
@@ -941,6 +977,8 @@ export function buildProgram(): Command {
           includeTags: splitTags(opts.includeTags),
           excludeTags: splitTags(opts.excludeTags),
           androidProxy: opts.androidProxy,
+          iosProxy: opts.iosProxy,
+          iosNetworkService: opts.iosNetworkService,
           skipHoverfly: !opts.hoverfly,
           skipPreflight: !opts.preflight,
           reportPath: opts.report,
@@ -983,26 +1021,56 @@ export function buildProgram(): Command {
 
   device
     .command("proxy-set")
-    .option("--host <host>", "Proxy host reachable from Android emulator", "10.0.2.2")
+    .option("-p, --platform <platform>", "Target platform (android or ios)", "android")
+    .option("--host <host>", "Proxy host reachable from the device/simulator", "10.0.2.2")
     .option("--port <port>", "Proxy port", "8500")
     .option("-d, --device <id>", "Target Android serial")
-    .description("Configure global HTTP proxy on an Android emulator")
-    .action(async (opts: { host: string; port: string; device?: string }) => {
-      const port = Number(opts.port);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error(`Invalid port "${opts.port}"`);
-      }
-      await setAndroidProxy({ host: opts.host, port, device: opts.device });
-      console.log(`Configured Android HTTP proxy to ${opts.host}:${port}`);
-    });
+    .option("--network-service <name>", "macOS network service for --platform ios (default: Wi-Fi)")
+    .description(
+      "Configure a global HTTP proxy on an Android emulator, or the host macOS proxy used by the iOS Simulator",
+    )
+    .action(
+      async (opts: {
+        platform: string;
+        host: string;
+        port: string;
+        device?: string;
+        networkService?: string;
+      }) => {
+        if (opts.platform !== "android" && opts.platform !== "ios") {
+          throw new Error(`Invalid platform "${opts.platform}", expected "android" or "ios"`);
+        }
+        const port = Number(opts.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(`Invalid port "${opts.port}"`);
+        }
+        if (opts.platform === "ios") {
+          await setMacProxy({ host: opts.host === "10.0.2.2" ? "127.0.0.1" : opts.host, port, networkService: opts.networkService });
+          console.log(`Configured macOS HTTP proxy to ${opts.host === "10.0.2.2" ? "127.0.0.1" : opts.host}:${port}`);
+        } else {
+          await setAndroidProxy({ host: opts.host, port, device: opts.device });
+          console.log(`Configured Android HTTP proxy to ${opts.host}:${port}`);
+        }
+      },
+    );
 
   device
     .command("proxy-clear")
+    .option("-p, --platform <platform>", "Target platform (android or ios)", "android")
     .option("-d, --device <id>", "Target Android serial")
-    .description("Clear global HTTP proxy on an Android emulator")
-    .action(async (opts: { device?: string }) => {
-      await clearAndroidProxy({ device: opts.device });
-      console.log("Cleared Android HTTP proxy");
+    .option("--network-service <name>", "macOS network service for --platform ios (default: Wi-Fi)")
+    .description("Clear the global HTTP proxy on an Android emulator or the host macOS proxy")
+    .action(async (opts: { platform: string; device?: string; networkService?: string }) => {
+      if (opts.platform !== "android" && opts.platform !== "ios") {
+        throw new Error(`Invalid platform "${opts.platform}", expected "android" or "ios"`);
+      }
+      if (opts.platform === "ios") {
+        await clearMacProxy({ networkService: opts.networkService });
+        console.log("Cleared macOS HTTP proxy");
+      } else {
+        await clearAndroidProxy({ device: opts.device });
+        console.log("Cleared Android HTTP proxy");
+      }
     });
 
   program

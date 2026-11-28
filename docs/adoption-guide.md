@@ -379,17 +379,9 @@ O orquestrador (`HoverflyController`) inicia o processo com `hoverfly -spy -pp <
 3. **Roteamento de proxy HTTP/HTTPS (Android vs. iOS Simulator):**
 
    - **Android (`--android-proxy`):** passar `--android-proxy` em `mobile-test-automator run` (ou definir `"androidProxy": true` em `hoverfly` no config) configura automaticamente o proxy global do emulador para `10.0.2.2:<proxyPort>` (padrão `8500`) após o pre-flight e o remove no `finally`. Caso precise inspecionar manualmente, existem os helpers `mobile-test-automator device proxy-set --host 10.0.2.2 --port 8500` e `mobile-test-automator device proxy-clear`.
-   - **iOS Simulator (macOS):** o iOS Simulator compartilha a pilha de rede do host macOS (por isso `--android-proxy` não se aplica ao iOS, e o proxy do Hoverfly escuta em `127.0.0.1:8500` no host). Para que o app no Simulator passe pelo Hoverfly, utilize uma das opções:
-     1. **Proxy no macOS via `networksetup`:** aponte o proxy HTTP/HTTPS do serviço de rede ativo do macOS (ex.: `"Wi-Fi"` ou `"Ethernet"`) para `127.0.0.1 8500` e desative ao final (em CI, em um passo `if: always()`):
-        ```bash
-        networksetup -setwebproxy "Wi-Fi" 127.0.0.1 8500
-        networksetup -setsecurewebproxy "Wi-Fi" 127.0.0.1 8500
-        # Limpeza após o teste:
-        networksetup -setwebproxystate "Wi-Fi" off
-        networksetup -setsecurewebproxystate "Wi-Fi" off
-        ```
-     2. **Proxy explícito no build de QA do app iOS:** configure o cliente HTTP / `URLSessionConfiguration.connectionProxyDictionary` do build de QA/testes para apontar para `127.0.0.1:8500`.
-     3. **Execução sem mocks (`--no-hoverfly`):** quando a suíte iOS não precisar de stubs do Hoverfly, passe `--no-hoverfly` (ou `skip-hoverfly: true` no CI) para o app falar direto com o backend sem proxy.
+   - **iOS Simulator (`--ios-proxy`):** o iOS Simulator compartilha a pilha de rede do host macOS (por isso o Hoverfly escuta em `127.0.0.1:8500` no host, não num endereço especial como o `10.0.2.2` do Android). Passar `--ios-proxy` em `mobile-test-automator run` (ou definir `"iosProxy": true` em `hoverfly` no config) configura automaticamente o proxy HTTP/HTTPS do serviço de rede ativo do macOS (padrão `"Wi-Fi"`, configurável via `--ios-network-service` ou `hoverfly.iosNetworkService`) via `networksetup`, depois do pre-flight, e o remove no `finally` — mesma garantia que o `--android-proxy` já oferece. Os helpers manuais equivalentes são `mobile-test-automator device proxy-set --platform ios` e `mobile-test-automator device proxy-clear --platform ios`.
+     - **Alternativa — proxy explícito no build de QA do app iOS:** se preferir não tocar o proxy do macOS, configure o cliente HTTP / `URLSessionConfiguration.connectionProxyDictionary` do build de QA/testes para apontar para `127.0.0.1:8500`.
+     - **Execução sem mocks (`--no-hoverfly`):** quando a suíte iOS não precisar de stubs do Hoverfly, passe `--no-hoverfly` (ou `skip-hoverfly: true` no CI) para o app falar direto com o backend sem proxy.
 
 4. **Rodando inicialmente sem mocks (`--no-hoverfly`):**
 
@@ -542,7 +534,7 @@ jobs:
 
 > **Como funcionam `android-apk-artifact` e `ios-app-artifact`:** quando informados, os jobs `android` e `ios` do workflow reutilizável baixam o respectivo artifact para a raiz do workspace (`path: .`) logo após o `checkout`. Por isso, `android-apk-path: app-debug.apk` e `ios-app-path: MyApp.app` apontam para o caminho relativo resultante dentro do artifact baixado (se o binário já estiver no repositório em vez de vir de um job de build, omita `android-apk-artifact`/`ios-app-artifact` e informe o caminho direto no workspace).
 >
-> **Proxy no iOS Simulator no CI:** no job `android`, o workflow passa `--android-proxy` automaticamente quando `skip-hoverfly` é `false`. No job `ios`, o Simulator compartilha a rede do host `macos-15` (Hoverfly em `127.0.0.1:8500`); certifique-se de que o build de QA iOS configure `127.0.0.1:8500` quando necessário ou defina `skip-hoverfly: true` se a suíte iOS não usar mocks.
+> **Proxy no iOS Simulator no CI:** o workflow passa `--android-proxy` (job `android`) ou `--ios-proxy` (job `ios`) automaticamente quando `skip-hoverfly` é `false`. No job `ios`, isso configura o proxy do macOS do runner `macos-15` para `127.0.0.1:8500` (onde o Hoverfly escuta) e o remove ao final; defina `skip-hoverfly: true` se a suíte iOS não usar mocks.
 
 #### Tabela completa de inputs do `workflow_call` (`.github/workflows/mobile-e2e.yml`)
 

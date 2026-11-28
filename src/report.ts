@@ -66,6 +66,7 @@ export const executionReportSchema = z.object({
     enabled: z.boolean(),
     simulationPath: z.string().optional(),
     androidProxy: z.boolean().optional(),
+    iosProxy: z.boolean().optional(),
   }),
   maestro: z
     .object({
@@ -872,6 +873,9 @@ export function formatExecutionReportMarkdown(
   }
   if (report.hoverfly.androidProxy !== undefined) {
     hoverflyParts.push(`androidProxy: \`${String(report.hoverfly.androidProxy)}\``);
+  }
+  if (report.hoverfly.iosProxy !== undefined) {
+    hoverflyParts.push(`iosProxy: \`${String(report.hoverfly.iosProxy)}\``);
   }
   lines.push(`| Hoverfly | ${hoverflyParts.join(", ")} |`);
 

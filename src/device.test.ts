@@ -6,8 +6,10 @@ import { join } from "node:path";
 import {
   captureDeviceLogs,
   clearAndroidProxy,
+  clearMacProxy,
   openDeepLink,
   setAndroidProxy,
+  setMacProxy,
   trustCaCert,
   type CommandExecutor,
 } from "./device.js";
@@ -186,6 +188,38 @@ test("setAndroidProxy and clearAndroidProxy invoke adb settings and validate inp
     () => setAndroidProxy({ port: 70000, exec }),
     /Invalid Android proxy port/,
   );
+});
+
+test("setMacProxy and clearMacProxy invoke networksetup for the Wi-Fi service by default", async () => {
+  const { calls, exec } = recordingExec();
+  await setMacProxy({ port: 8500, exec });
+  await clearMacProxy({ exec });
+
+  assert.deepEqual(calls, [
+    { binary: "networksetup", args: ["-setwebproxy", "Wi-Fi", "127.0.0.1", "8500"] },
+    { binary: "networksetup", args: ["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "8500"] },
+    { binary: "networksetup", args: ["-setwebproxystate", "Wi-Fi", "off"] },
+    { binary: "networksetup", args: ["-setsecurewebproxystate", "Wi-Fi", "off"] },
+  ]);
+
+  await assert.rejects(
+    () => setMacProxy({ host: "127.0.0.1;id", port: 8500, exec }),
+    /Invalid macOS proxy host/,
+  );
+  await assert.rejects(
+    () => setMacProxy({ port: 70000, exec }),
+    /Invalid macOS proxy port/,
+  );
+});
+
+test("setMacProxy honors a custom network service", async () => {
+  const { calls, exec } = recordingExec();
+  await setMacProxy({ port: 8500, networkService: "Ethernet", exec });
+
+  assert.deepEqual(calls, [
+    { binary: "networksetup", args: ["-setwebproxy", "Ethernet", "127.0.0.1", "8500"] },
+    { binary: "networksetup", args: ["-setsecurewebproxy", "Ethernet", "127.0.0.1", "8500"] },
+  ]);
 });
 
 test("captureDeviceLogs runs adb logcat with device and writes nested output file", async () => {
