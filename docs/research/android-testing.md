@@ -38,7 +38,7 @@ Fontes oficiais: [training/testing/espresso](https://developer.android.com/train
   - tapOn: "Entrar"
   - inputText: "usuario@teste.com"
   ```
-- Por baixo dos panos, usa UIAutomator2 no Android e um driver baseado em XCTest/idb no iOS, abstraindo as duas plataformas na **mesma sintaxe de flow** — esse é o maior diferencial competitivo do Maestro frente a Espresso/XCUITest nativos.
+- Por baixo dos panos, usa UIAutomator2 no Android e um runner XCUITest próprio + `simctl`/`devicectl` no iOS (o `idb` foi removido no Maestro v1.18.0; ver `ios-testing.md`), abstraindo as duas plataformas na **mesma sintaxe de flow** — esse é o maior diferencial competitivo do Maestro frente a Espresso/XCUITest nativos.
 - Suporta `runFlow` (sub-flows reutilizáveis) e tags — mecanismo nativo que mapeia quase diretamente para o requisito de **pre-flight reutilizável** (ex.: um flow `login.yaml` chamado via `runFlow` no início de qualquer outro flow).
 - Camada paga opcional é o "Maestro Cloud" (device farm gerenciado) — irrelevante para nós já que a decisão foi usar só runners hospedados pelo GitHub; o CLI em si roda sem custo de licença. (Ver nota de atualização acima sobre o sunset/relançamento desse produto pago — não afeta esta conclusão.)
 - Maturidade: mais recente que Espresso/Appium (crescimento forte desde ~2022-2023), adoção crescente em empresas mobile-first, mas histórico mais curto que os concorrentes. Confirmado em 2026-11-20: projeto segue com atividade forte de desenvolvimento e comunidade (16k+ estrelas no GitHub), sem sinais de abandono.

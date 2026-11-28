@@ -59,6 +59,7 @@ Qualquer ferramenta que intercepte tráfego HTTPS (como o Hoverfly) precisa de u
       ...>
   ```
 - **Crítico:** o bloco `<debug-overrides>` só é aplicado quando `android:debuggable="true"`, tornando-o seguro de manter isolado do build de release.
+- **Alternativa via CI (emulador `google_apis` sem alterar o app):** em emuladores não-Play-Store com `adb root` e `-writable-system`, o CLI também oferece `npx mobile-test-automator device trust-cert --platform android --cert <ca.pem>`, que calcula o `subject_hash_old` via OpenSSL e instala o certificado em `/system/etc/security/cacerts/<hash>.0`.
 
 **iOS:**
 - Para o Simulator, nenhuma alteração no app é costumeiramente necessária — o comando `xcrun simctl keychain booted add-root-cert <cert>` já basta (instala o certificado a nível de sistema do Simulator).

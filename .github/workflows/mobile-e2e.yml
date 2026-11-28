@@ -1,0 +1,313 @@
+name: Mobile E2E (Reusable)
+
+# Layer 3 reusable workflow: parallel Android (ubuntu-latest with KVM) and iOS (macos-15)
+# jobs calling mobile-test-automator, plus a consolidated JUnit report job.
+# Callers using ${ENV_VAR} placeholders in mobile-test-automator.config.json should pass
+# `secrets: inherit` when invoking this reusable workflow.
+# See docs/research/github-actions-pipeline.md for runner cost & architecture rationale.
+
+on:
+  workflow_call:
+    inputs:
+      flow-path:
+        description: "Path to the Maestro flow file or directory"
+        required: true
+        type: string
+      config-path:
+        description: "Path to mobile-test-automator.config.json"
+        required: false
+        default: ""
+        type: string
+      simulation-path:
+        description: "Optional Hoverfly simulation JSON path"
+        required: false
+        default: ""
+        type: string
+      cli-version:
+        description: "Published mobile-test-automator npm version/tag to install if not already in node_modules"
+        required: false
+        default: "latest"
+        type: string
+      hoverfly-version:
+        description: "Pinned Hoverfly release version"
+        required: false
+        default: "v1.10.2"
+        type: string
+      android-apk-path:
+        description: "Path to the Android debug/QA APK to install on the emulator"
+        required: false
+        default: ""
+        type: string
+      android-api-level:
+        description: "Android emulator API level"
+        required: false
+        default: "34"
+        type: string
+      ios-app-path:
+        description: "Path to the iOS Simulator .app bundle"
+        required: false
+        default: ""
+        type: string
+      ios-simulator-device:
+        description: "iOS Simulator device name to boot"
+        required: false
+        default: "iPhone 16"
+        type: string
+      xcode-version:
+        description: "Pinned Xcode version on macos-15"
+        required: false
+        default: "16.4"
+        type: string
+      hoverfly-ca-cert-path:
+        description: "Optional path to Hoverfly root CA PEM to trust on emulator/simulator"
+        required: false
+        default: ""
+        type: string
+      run-android:
+        description: "Whether to run the Android job"
+        required: false
+        default: true
+        type: boolean
+      run-ios:
+        description: "Whether to run the iOS job"
+        required: false
+        default: true
+        type: boolean
+      skip-hoverfly:
+        description: "Skip starting Hoverfly proxy"
+        required: false
+        default: false
+        type: boolean
+      skip-preflight:
+        description: "Skip preflight login step"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  android:
+    if: ${{ inputs.run-android }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install mobile-test-automator CLI
+        env:
+          CLI_VERSION: ${{ inputs.cli-version }}
+        run: |
+          if [ -f package-lock.json ] && [ -d node_modules/.bin ] && [ -x node_modules/.bin/mobile-test-automator ]; then
+            echo "Using local mobile-test-automator binary"
+          else
+            npm install -g "mobile-test-automator@${CLI_VERSION}"
+          fi
+
+      - name: Install Maestro CLI
+        run: |
+          curl -Ls "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Install Hoverfly
+        if: ${{ !inputs.skip-hoverfly }}
+        env:
+          HOVERFLY_VERSION: ${{ inputs.hoverfly-version }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/SpectoLabs/hoverfly/releases/download/${HOVERFLY_VERSION}/hoverfly_bundle_linux_amd64.zip" -o /tmp/hoverfly.zip
+          unzip -o /tmp/hoverfly.zip -d "$HOME/.local/bin" hoverfly hoverctl
+          chmod +x "$HOME/.local/bin/hoverfly" "$HOME/.local/bin/hoverctl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Android AVD snapshot
+        id: avd-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-${{ inputs.android-api-level }}-google_apis-x86_64
+
+      - name: Enable KVM permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Android E2E in Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          FLOW_PATH: ${{ inputs.flow-path }}
+          CONFIG_PATH: ${{ inputs.config-path }}
+          SIMULATION_PATH: ${{ inputs.simulation-path }}
+          ANDROID_APK_PATH: ${{ inputs.android-apk-path }}
+          HOVERFLY_CA_CERT_PATH: ${{ inputs.hoverfly-ca-cert-path }}
+          SKIP_HOVERFLY: ${{ inputs.skip-hoverfly }}
+          SKIP_PREFLIGHT: ${{ inputs.skip-preflight }}
+        with:
+          api-level: ${{ inputs.android-api-level }}
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -writable-system
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            mkdir -p reports/android-debug
+
+            if [ -n "$ANDROID_APK_PATH" ]; then
+              adb install -r "$ANDROID_APK_PATH"
+            fi
+
+            if [ -n "$HOVERFLY_CA_CERT_PATH" ]; then
+              mobile-test-automator device trust-cert \
+                --platform android \
+                --cert "$HOVERFLY_CA_CERT_PATH"
+            fi
+
+            ARGS=(run "$FLOW_PATH" --platform android --junit reports/android-junit.xml --debug-output reports/android-debug)
+            if [ -n "$CONFIG_PATH" ]; then ARGS+=(--config "$CONFIG_PATH"); fi
+            if [ -n "$SIMULATION_PATH" ]; then ARGS+=(--simulation "$SIMULATION_PATH"); fi
+            if [ "$SKIP_HOVERFLY" = "true" ]; then
+              ARGS+=(--no-hoverfly)
+            else
+              ARGS+=(--android-proxy)
+            fi
+            if [ "$SKIP_PREFLIGHT" = "true" ]; then ARGS+=(--no-preflight); fi
+
+            mobile-test-automator "${ARGS[@]}"
+
+      - name: Upload Android test reports and debug artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-reports-android
+          path: |
+            reports/android-junit.xml
+            reports/android-debug
+          if-no-files-found: warn
+
+  ios:
+    if: ${{ inputs.run-ios }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Select pinned Xcode version
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ inputs.xcode-version }}
+
+      - name: Install mobile-test-automator CLI
+        env:
+          CLI_VERSION: ${{ inputs.cli-version }}
+        run: |
+          if [ -f package-lock.json ] && [ -d node_modules/.bin ] && [ -x node_modules/.bin/mobile-test-automator ]; then
+            echo "Using local mobile-test-automator binary"
+          else
+            npm install -g "mobile-test-automator@${CLI_VERSION}"
+          fi
+
+      - name: Install Maestro CLI
+        run: |
+          curl -Ls "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Install Hoverfly
+        if: ${{ !inputs.skip-hoverfly }}
+        env:
+          HOVERFLY_VERSION: ${{ inputs.hoverfly-version }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/SpectoLabs/hoverfly/releases/download/${HOVERFLY_VERSION}/hoverfly_bundle_OSX_arm64.zip" -o /tmp/hoverfly.zip
+          unzip -o /tmp/hoverfly.zip -d "$HOME/.local/bin" hoverfly hoverctl
+          chmod +x "$HOME/.local/bin/hoverfly" "$HOME/.local/bin/hoverctl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Boot iOS Simulator and install app
+        env:
+          IOS_SIMULATOR_DEVICE: ${{ inputs.ios-simulator-device }}
+          IOS_APP_PATH: ${{ inputs.ios-app-path }}
+          HOVERFLY_CA_CERT_PATH: ${{ inputs.hoverfly-ca-cert-path }}
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | node -e '
+            const data = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const target = process.argv[1];
+            for (const devices of Object.values(data.devices)) {
+              const found = devices.find((d) => d.isAvailable && d.name === target);
+              if (found) { console.log(found.udid); process.exit(0); }
+            }
+            process.exit(1);
+          ' "$IOS_SIMULATOR_DEVICE")
+          echo "SIMULATOR_UDID=${UDID}" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+          if [ -n "$IOS_APP_PATH" ]; then
+            xcrun simctl install "$UDID" "$IOS_APP_PATH"
+          fi
+
+          if [ -n "$HOVERFLY_CA_CERT_PATH" ]; then
+            mobile-test-automator device trust-cert \
+              --platform ios \
+              --device "$UDID" \
+              --cert "$HOVERFLY_CA_CERT_PATH"
+          fi
+
+      - name: Run iOS E2E in Simulator
+        env:
+          FLOW_PATH: ${{ inputs.flow-path }}
+          CONFIG_PATH: ${{ inputs.config-path }}
+          SIMULATION_PATH: ${{ inputs.simulation-path }}
+          SKIP_HOVERFLY: ${{ inputs.skip-hoverfly }}
+          SKIP_PREFLIGHT: ${{ inputs.skip-preflight }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports/ios-debug
+          ARGS=(run "$FLOW_PATH" --platform ios --device "$SIMULATOR_UDID" --junit reports/ios-junit.xml --debug-output reports/ios-debug)
+          if [ -n "$CONFIG_PATH" ]; then ARGS+=(--config "$CONFIG_PATH"); fi
+          if [ -n "$SIMULATION_PATH" ]; then ARGS+=(--simulation "$SIMULATION_PATH"); fi
+          if [ "$SKIP_HOVERFLY" = "true" ]; then ARGS+=(--no-hoverfly); fi
+          if [ "$SKIP_PREFLIGHT" = "true" ]; then ARGS+=(--no-preflight); fi
+
+          mobile-test-automator "${ARGS[@]}"
+
+      - name: Upload iOS test reports and debug artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-reports-ios
+          path: |
+            reports/ios-junit.xml
+            reports/ios-debug
+          if-no-files-found: warn
+
+  report:
+    needs: [android, ios]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      contents: read
+    steps:
+      - name: Download merged E2E reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-reports-*
+          path: merged-reports
+          merge-multiple: true
+
+      - name: Publish consolidated JUnit report
+        uses: dorny/test-reporter@v1
+        with:
+          name: Mobile E2E Results (Android + iOS)
+          path: merged-reports/*-junit.xml
+          reporter: java-junit
+          fail-on-error: false

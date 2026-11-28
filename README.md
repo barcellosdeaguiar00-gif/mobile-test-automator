@@ -31,8 +31,10 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 
 ## Documentação
 
+- [`AGENTS.md`](AGENTS.md) — índice rápido do repositório, invariantes arquiteturais e comandos (ponto de entrada para agentes de IA e contribuidores).
 - [`docs/architecture.md`](docs/architecture.md) — diagrama de camadas e modelo de distribuição.
 - [`docs/app-requirements.md`](docs/app-requirements.md) — checklist do que o app adotante precisa prover (seletores estáveis, confiança no certificado do Hoverfly, canal de pre-flight, tolerância a reset de estado, build de teste em CI).
+- [`.github/workflows/mobile-e2e.yml`](.github/workflows/mobile-e2e.yml) — workflow reutilizável (`workflow_call`) de Camada 3 com jobs paralelos Android (`ubuntu-latest`) e iOS (`macos-15`) + relatório JUnit consolidado.
 - `docs/research/` — os 6 docs de pesquisa que fundamentam cada decisão acima, verificados com busca ao vivo em 2026-11-20:
   - [`android-testing.md`](docs/research/android-testing.md) — Compose Testing, Espresso, UIAutomator, Maestro, ADB, emulador em CI.
   - [`ios-testing.md`](docs/research/ios-testing.md) — XCTest/Swift Testing, SwiftUI, Maestro no iOS, `simctl`, runners macOS.
@@ -43,4 +45,4 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 
 ## Status
 
-Decisões de arquitetura fechadas (2026-11-20); scaffold inicial do orquestrador (CLI, config, wrappers de Maestro/Hoverfly, GitHub Action) em andamento em `src/`. Pendências conhecidas: [`docs/next-steps.md`](docs/next-steps.md).
+Núcleo do orquestrador implementado em `src/` (CLI, config, `preflight` `api`/`ui`, helpers de dispositivo `adb`/`simctl`/CA cert, wrappers de Maestro/Hoverfly, GitHub Action e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).

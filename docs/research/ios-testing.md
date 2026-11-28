@@ -36,7 +36,7 @@ Comandos relevantes para a arquitetura de pre-flight reutilizável definida para
 
 - `xcrun simctl boot <device>` / `install` / `launch` — ciclo de vida básico do app no simulador.
 - `xcrun simctl openurl <device> <url>` — **mecanismo principal de bypass de login**: dispara um deep link diretamente numa rota autenticada, assumindo que o app aceite (em build de teste/dev) um deep link com um token de sessão pré-emitido.
-- `xcrun simctl keychain <device> add-root-cert <cert>` — instala um certificado CA confiável no simulador. É a peça que conecta diretamente com o requisito de **mock com passthrough**: é assim que o simulador passa a confiar no certificado do proxy (WireMock/mitmproxy) para poder interceptar tráfego HTTPS sem o app rejeitar o certificado.
+- `xcrun simctl keychain <device> add-root-cert <cert>` — instala um certificado CA confiável no simulador. É a peça que conecta diretamente com o requisito de **mock com passthrough**: é assim que o simulador passa a confiar no certificado do proxy (Hoverfly, ou alternativas como WireMock/mitmproxy) para poder interceptar tráfego HTTPS sem o app rejeitar o certificado.
 - `xcrun simctl erase <device>` — reseta o estado do simulador entre execuções, garantindo determinismo no pre-flight (sem resíduo de sessão/keychain de execução anterior).
 - `xcrun simctl push` — simula push notifications, útil se algum fluxo de pre-flight depender disso.
 

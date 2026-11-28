@@ -16,7 +16,7 @@ O orquestrador do `mobile-test-automator` precisa, simultaneamente:
 
 | Ferramenta | Linguagem núcleo | Como fala com o device |
 |---|---|---|
-| **Maestro** | Kotlin/JVM (CLI distribuída como script + JAR) | Instala um APK auxiliar no Android (comunicação via protocolo próprio sobre gRPC/HTTP local) e usa um driver baseado em XCTest/idb no iOS |
+| **Maestro** | Kotlin/JVM (CLI distribuída como script + JAR) | Instala um APK auxiliar no Android (comunicação via protocolo próprio sobre gRPC/HTTP local) e usa um runner XCUITest próprio + `simctl`/`devicectl` no iOS (`idb` removido na v1.18.0) |
 | **Appium** | Núcleo em Node.js, protocolo WebDriver (W3C) | Arquitetura de *drivers* plugáveis: UiAutomator2 (Android, Java/Kotlin por baixo), XCUITest (iOS, via binário WebDriverAgent em Objective-C/Swift que roda como alvo de teste XCTest), Espresso driver também disponível |
 | **Detox** (Wix) | JavaScript/Node.js | Feito especificamente para **React Native**, sincroniza com a UI thread do RN (*gray-box testing*). Baixa relevância direta aqui, já que o produto é para apps nativos (Compose/SwiftUI), não RN — mas o padrão de sincronização automática (esperar app ficar "idle" antes de interagir) é uma referência de design valiosa |
 | **Playwright** (Microsoft) | TypeScript/Node.js | Não é mobile nativo, mas é a referência de DX e empacotamento de CI: fixtures (`test.extend`), auto-wait, trace viewer, Actions oficiais no GitHub Marketplace, imagens Docker prontas |
@@ -55,7 +55,9 @@ Justificativa:
 Esses componentes nativos permanecem pequenos, vivendo como *drivers* chamados pelo orquestrador TS via shell/HTTP — eles não são o núcleo do produto.
 
 ### Proxy de mock (passthrough)
-Recomendado: subir **WireMock como subprocesso JVM standalone**, controlado pelo orquestrador TS via sua Admin API REST. Vantagem: reaproveita um proxy maduro, testado em produção por um ecossistema grande, em vez de reimplementar lógica de matching + passthrough HTTPS do zero. Como o runner GitHub-hosted já tem JVM disponível (necessária para builds Android com Gradle), essa dependência extra tem risco técnico baixo. Alternativa a considerar depois, se quisermos remover a dependência de JVM: um proxy leve 100% em TS (`http-mitm-proxy`), ao custo de reconstruir parte da lógica de matching/record que o WireMock já resolve.
+> **Atualização (decisão final em `service-virtualization.md`):** o proxy escolhido acabou sendo o **Hoverfly** (binário único em Go, modo Spy nativo, sem JVM), mantido WireMock apenas como fallback documentado.
+
+Recomendado inicialmente nesta etapa: subir **WireMock como subprocesso JVM standalone**, controlado pelo orquestrador TS via sua Admin API REST. Vantagem: reaproveita um proxy maduro, testado em produção por um ecossistema grande, em vez de reimplementar lógica de matching + passthrough HTTPS do zero. Como o runner GitHub-hosted já tem JVM disponível (necessária para builds Android com Gradle), essa dependência extra tem risco técnico baixo. Alternativa a considerar depois, se quisermos remover a dependência de JVM: um proxy leve 100% em TS (`http-mitm-proxy`), ao custo de reconstruir parte da lógica de matching/record que o WireMock já resolve.
 
 ### Pre-flight / fixture reutilizável
 Estruturar como uma camada de *fixtures* no orquestrador TS, inspirada no modelo de fixtures do Playwright (`test.extend`) e no `runFlow` reutilizável do Maestro. A fixture de pre-flight deve poder, de forma declarativa (YAML/JSON, para não exigir que todo time programe):

@@ -1,52 +1,49 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import http from "node:http";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HoverflyController } from "./hoverfly.js";
 
-// start()/stop() spawn a real hoverfly binary and are integration-level;
-// not covered here since no real binary exists in this sandbox.
+function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "hoverfly-test-"));
+  return fn(dir).finally(() => rmSync(dir, { recursive: true, force: true }));
+}
 
-function startFakeAdmin(): Promise<{ port: number; server: http.Server; calls: Array<{ method: string; url: string; body: string }> }> {
-  const calls: Array<{ method: string; url: string; body: string }> = [];
-  const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
-      calls.push({ method: req.method ?? "", url: req.url ?? "", body });
-      res.statusCode = 200;
-      res.end("ok");
-    });
-  });
-  return new Promise((resolve) => {
-    server.listen(0, () => {
-      const port = (server.address() as { port: number }).port;
-      resolve({ port, server, calls });
-    });
-  });
+function makeFakeBinary(dir: string, script: string): string {
+  const path = join(dir, "fake-hoverfly.sh");
+  writeFileSync(path, script);
+  chmodSync(path, 0o755);
+  return path;
 }
 
 test("setSimulation PUTs the simulation JSON to the admin API", async () => {
-  const { port, server, calls } = await startFakeAdmin();
-  const controller = new HoverflyController({ adminPort: port });
+  const calls: Array<{ url: string; method: string; body: string }> = [];
+  const controller = new HoverflyController({
+    adminPort: 9999,
+    fetchImpl: async (url, init) => {
+      calls.push({
+        url: String(url),
+        method: init?.method ?? "GET",
+        body: String(init?.body ?? ""),
+      });
+      return new Response("ok", { status: 200 });
+    },
+  });
 
   await controller.setSimulation({ data: { pairs: [] } });
 
   assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, "http://localhost:9999/api/v2/simulation");
   assert.equal(calls[0]!.method, "PUT");
-  assert.equal(calls[0]!.url, "/api/v2/simulation");
   assert.deepEqual(JSON.parse(calls[0]!.body), { data: { pairs: [] } });
-
-  server.close();
 });
 
 test("setSimulation throws with status and body on a non-ok response", async () => {
-  const server = http.createServer((req, res) => {
-    res.statusCode = 400;
-    res.end("bad simulation");
+  const controller = new HoverflyController({
+    adminPort: 9999,
+    fetchImpl: async () => new Response("bad simulation", { status: 400 }),
   });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
-  const port = (server.address() as { port: number }).port;
-  const controller = new HoverflyController({ adminPort: port });
 
   await assert.rejects(
     () => controller.setSimulation({}),
@@ -56,19 +53,101 @@ test("setSimulation throws with status and body on a non-ok response", async () 
       return true;
     },
   );
+});
 
-  server.close();
+test("loadSimulationFile reads JSON file and PUTs it to Hoverfly", async () => {
+  await withTempDir(async (dir) => {
+    const simPath = join(dir, "sim.json");
+    writeFileSync(simPath, JSON.stringify({ meta: { schemaVersion: "v5" }, data: { pairs: [] } }));
+
+    let received: unknown;
+    const controller = new HoverflyController({
+      adminPort: 9999,
+      fetchImpl: async (_url, init) => {
+        received = JSON.parse(String(init?.body));
+        return new Response("ok", { status: 200 });
+      },
+    });
+
+    await controller.loadSimulationFile(simPath);
+    assert.deepEqual(received, { meta: { schemaVersion: "v5" }, data: { pairs: [] } });
+  });
 });
 
 test("clearSimulation DELETEs the simulation endpoint", async () => {
-  const { port, server, calls } = await startFakeAdmin();
-  const controller = new HoverflyController({ adminPort: port });
+  const calls: Array<{ url: string; method: string }> = [];
+  const controller = new HoverflyController({
+    adminPort: 9999,
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? "GET" });
+      return new Response("ok", { status: 200 });
+    },
+  });
 
   await controller.clearSimulation();
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.method, "DELETE");
-  assert.equal(calls[0]!.url, "/api/v2/simulation");
+  assert.equal(calls[0]!.url, "http://localhost:9999/api/v2/simulation");
+});
 
-  server.close();
+test("start() polls /api/health until ok and stop() terminates the process", async () => {
+  await withTempDir(async (dir) => {
+    const bin = makeFakeBinary(dir, "#!/bin/sh\nsleep 10\n");
+    let healthChecks = 0;
+
+    const controller = new HoverflyController({
+      binary: bin,
+      adminPort: 9876,
+      startupTimeoutMs: 2000,
+      fetchImpl: async (url) => {
+        assert.equal(String(url), "http://localhost:9876/api/health");
+        healthChecks++;
+        if (healthChecks < 2) {
+          throw new Error("ECONNREFUSED");
+        }
+        return new Response("ok", { status: 200 });
+      },
+    });
+
+    await controller.start();
+    assert.ok(healthChecks >= 2);
+    await controller.stop();
+  });
+});
+
+test("start() rejects immediately when binary exits non-zero", async () => {
+  await withTempDir(async (dir) => {
+    const bin = makeFakeBinary(dir, "#!/bin/sh\necho 'port in use' >&2\nexit 2\n");
+    const controller = new HoverflyController({
+      binary: bin,
+      startupTimeoutMs: 5000,
+      fetchImpl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+
+    await assert.rejects(
+      () => controller.start(),
+      /hoverfly exited early with code 2: port in use/,
+    );
+  });
+});
+
+test("start() kills spawned process and rejects on health check timeout", async () => {
+  await withTempDir(async (dir) => {
+    const bin = makeFakeBinary(dir, "#!/bin/sh\nsleep 10\n");
+    const controller = new HoverflyController({
+      binary: bin,
+      startupTimeoutMs: 250,
+      fetchImpl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+
+    await assert.rejects(
+      () => controller.start(),
+      /hoverfly did not become healthy within 250ms/,
+    );
+  });
 });

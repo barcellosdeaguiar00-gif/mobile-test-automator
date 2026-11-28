@@ -1,0 +1,44 @@
+# AGENTS.md — AI Agent Onboarding & Repository Index
+
+Quick-reference index so any AI agent can resume work on `mobile-test-automator` immediately without re-discovering conventions or architectural constraints.
+
+## Project Summary
+`mobile-test-automator` is a TypeScript/Node.js CLI and GitHub Action for deterministic mobile E2E test automation (Android/Jetpack Compose + iOS/SwiftUI) built around:
+- **Execution engine**: Maestro (YAML), 100% deterministic at runtime (no AI in the execution loop).
+- **Service virtualization**: Hoverfly in Spy mode (single Go binary, no JVM, selective mocking + passthrough).
+- **Pre-flight login fixture**: Captures a genuine backend-issued session once (`api` or `ui` mode) BEFORE Hoverfly mocks/proxy engage — **never** fabricates synthetic tokens (a 401 on passthrough triggers auto-logout).
+- **AI layer (2 offline/async moments only)**: offline Maestro YAML generation (`generate`) and async post-failure triage (`triage`), never silent runtime self-healing.
+- **CI**: GitHub-hosted runners only (`ubuntu-latest` x86_64 with `/dev/kvm` for Android + `macos-15` for iOS in parallel jobs; never Android inside macOS due to ~10.3x cost).
+
+## Repository Map
+
+| Path | Role |
+|---|---|
+| `src/config.ts` / `src/config.test.ts` | Zod schema + `loadConfig`/`writeConfig` for `mobile-test-automator.config.json`. Keep optional fields `.optional()` (not `.default()`) so minimal configs round-trip cleanly. |
+| `src/preflight.ts` / `src/preflight.test.ts` | Pre-flight login engine (`api` direct fetch + `${ENV_VAR}` interpolation + JSON path extraction + `-e`/deeplink injection; `ui` one-time Maestro login). |
+| `src/device.ts` / `src/device.test.ts` | Native Android (`adb` + `openssl`) & iOS (`xcrun simctl`) helpers: `openDeepLink`, `trustCaCert`, `setAndroidProxy`, `clearAndroidProxy`. |
+| `src/maestro.ts` / `src/maestro.test.ts` | Maestro CLI wrapper (`buildMaestroArgs`, `runMaestroFlow`) supporting `-e`, `--device`, `--format junit --output`, `--debug-output`, tags. |
+| `src/hoverfly.ts` / `src/hoverfly.test.ts` | `HoverflyController` (Spy mode lifecycle, health polling, `setSimulation`, `loadSimulationFile`, `clearSimulation`). |
+| `src/cli.ts` / `src/cli.test.ts` | Commander CLI (`init login`, `run`, `device trust-cert|proxy-set|proxy-clear`) and core `run()` orchestrator. |
+| `src/action-entry.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`. |
+| `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
+| `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |
+| `docs/architecture.md` | Layer diagram & distribution model (adopters install CLI/Action, never clone this repo). |
+| `docs/app-requirements.md` | Checklist for adopting apps (`testTag`/`accessibilityIdentifier`, CA cert trust, pre-flight channel, clean state). |
+| `docs/next-steps.md` | Living backlog of completed milestones and open TODOs — **always update when finishing a milestone**. |
+| `docs/research/*.md` | 6 live-verified research docs justifying every stack choice. |
+
+## Non-Negotiable Architectural Invariants
+1. **Execution order in `run()`**: `preflight` MUST run BEFORE Hoverfly starts and BEFORE Android proxy is configured, so authentication hits the real backend directly.
+2. **Never log secrets**: Never print captured session tokens or interpolated credential values to stdout/stderr.
+3. **Never fabricate tokens**: Sessions must always come from real backend authentication (`api` or `ui`).
+4. **No silent runtime self-healing**: AI only generates YAML offline (for human PR review) and triages failures asynchronously after deterministic test runs.
+5. **Testability without network/binaries**: All external tools (`fetch`, `adb`, `xcrun`, `openssl`, `maestro`, `hoverfly`) must remain injectable so `npm test` runs fast and deterministically in offline sandboxes.
+
+## Commands
+- `npm run build` — compiles TypeScript (`tsc`, `strict: true`, ESM `NodeNext`) to `dist/`.
+- `npm test` — runs `node --test dist/**/*.test.js`.
+- `node dist/cli.js --help` — inspect CLI commands/options.
+
+## Current Backlog
+Always read and update `docs/next-steps.md` before and after each milestone.

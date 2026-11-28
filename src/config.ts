@@ -1,25 +1,63 @@
 import { z } from "zod";
 import { readFileSync, writeFileSync } from "node:fs";
 
-const loginSchema = z
-  .discriminatedUnion("mode", [
-    z.object({
-      mode: z.literal("api"),
-      endpoint: z.string(),
-      tokenPath: z.string(),
-    }),
-    z.object({
-      mode: z.literal("ui"),
-      flowPath: z.string(),
-    }),
-  ]);
-
-export const configSchema = z.object({
-  preflight: z.object({
-    login: loginSchema,
+const injectSchema = z.discriminatedUnion("method", [
+  z.object({
+    method: z.literal("env"),
   }),
+  z.object({
+    method: z.literal("deeplink"),
+    urlTemplate: z.string().min(1),
+    /** Optional target platform; can be supplied at runtime via `--platform android|ios`. */
+    platform: z.enum(["android", "ios"]).optional(),
+  }),
+]);
+
+const apiLoginSchema = z.object({
+  mode: z.literal("api"),
+  endpoint: z.string().min(1),
+  method: z.enum(["GET", "POST", "PUT", "PATCH"]).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.record(z.string(), z.unknown()).optional(),
+  tokenPath: z.string().min(1),
+  envVar: z.string().min(1).optional(),
+  inject: injectSchema.optional(),
 });
 
+const uiLoginSchema = z.object({
+  mode: z.literal("ui"),
+  flowPath: z.string().min(1),
+  env: z.record(z.string(), z.string()).optional(),
+});
+
+const loginSchema = z.discriminatedUnion("mode", [
+  apiLoginSchema,
+  uiLoginSchema,
+]);
+
+const hoverflySchema = z.object({
+  enabled: z.boolean().optional(),
+  proxyPort: z.number().int().min(1).max(65535).optional(),
+  adminPort: z.number().int().min(1).max(65535).optional(),
+  simulationPath: z.string().min(1).optional(),
+  androidProxy: z.boolean().optional(),
+});
+
+export const configSchema = z.object({
+  preflight: z
+    .object({
+      login: loginSchema,
+    })
+    .optional(),
+  hoverfly: hoverflySchema.optional(),
+});
+
+export type InjectConfig = z.infer<typeof injectSchema>;
+export type ApiLoginConfig = z.infer<typeof apiLoginSchema>;
+export type UiLoginConfig = z.infer<typeof uiLoginSchema>;
+export type LoginConfig = z.infer<typeof loginSchema>;
+export type PreflightConfig = NonNullable<z.infer<typeof configSchema>["preflight"]>;
+export type HoverflyConfig = z.infer<typeof hoverflySchema>;
 export type Config = z.infer<typeof configSchema>;
 
 export function loadConfig(path = "mobile-test-automator.config.json"): Config {

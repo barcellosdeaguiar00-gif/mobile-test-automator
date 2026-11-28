@@ -1,13 +1,42 @@
 name: 'Mobile Test Automator'
-description: 'Runs a Maestro flow via mobile-test-automator'
+description: 'Runs Maestro flows with preflight session capture and Hoverfly Spy mocking via mobile-test-automator'
 inputs:
   flow-path:
-    description: 'Path to the Maestro flow file to run'
+    description: 'Path to the Maestro flow file or directory to run'
     required: true
   config-path:
-    description: 'Path to the mobile-test-automator config file'
+    description: 'Path to the mobile-test-automator config file (optional if absent)'
     required: false
-    default: 'mobile-test-automator.config.json'
+  simulation-path:
+    description: 'Optional Hoverfly simulation JSON path (overrides config hoverfly.simulationPath)'
+    required: false
+  platform:
+    description: 'Optional target platform ("android" or "ios")'
+    required: false
+  device:
+    description: 'Optional target Android serial or iOS Simulator UDID'
+    required: false
+  junit-output:
+    description: 'Optional path to write JUnit XML test report'
+    required: false
+  debug-output:
+    description: 'Optional directory for Maestro debug logs and failure screenshots'
+    required: false
+  include-tags:
+    description: 'Optional comma-separated Maestro tags to include'
+    required: false
+  exclude-tags:
+    description: 'Optional comma-separated Maestro tags to exclude'
+    required: false
+  skip-hoverfly:
+    description: 'Set to "true" to skip starting Hoverfly'
+    required: false
+  skip-preflight:
+    description: 'Set to "true" to skip preflight login'
+    required: false
+  android-proxy:
+    description: 'Set to "true" or "false" to override config hoverfly.androidProxy'
+    required: false
 outputs:
   passed:
     description: 'Whether the flow passed ("true"/"false")'

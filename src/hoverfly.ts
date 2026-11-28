@@ -1,9 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 export interface HoverflyOptions {
   proxyPort?: number;
   adminPort?: number;
   binary?: string;
+  startupTimeoutMs?: number;
+  fetchImpl?: typeof fetch;
 }
 
 /**
@@ -11,18 +14,26 @@ export interface HoverflyOptions {
  * passes through to the real backend for everything else.
  */
 export class HoverflyController {
-  private readonly proxyPort: number;
-  private readonly adminPort: number;
+  readonly proxyPort: number;
+  readonly adminPort: number;
   private readonly binary: string;
+  private readonly startupTimeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
   private process: ChildProcess | undefined;
 
   constructor(options: HoverflyOptions = {}) {
     this.proxyPort = options.proxyPort ?? 8500;
     this.adminPort = options.adminPort ?? 8888;
     this.binary = options.binary ?? "hoverfly";
+    this.startupTimeoutMs = options.startupTimeoutMs ?? 5000;
+    this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
   async start(): Promise<void> {
+    if (this.process) {
+      throw new Error("HoverflyController is already started");
+    }
+
     const child = spawn(this.binary, [
       "-spy",
       "-pp",
@@ -32,53 +43,83 @@ export class HoverflyController {
     ]);
     this.process = child;
 
-    // Capture output so it isn't silently lost, without exposing it further.
     let stderr = "";
     child.stdout?.on("data", () => {});
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
 
+    let aborted = false;
+
     const spawnError = new Promise<never>((_, reject) => {
-      child.once("error", (err) => reject(err));
-      child.once("exit", (code) => {
-        if (code !== null && code !== 0) {
-          reject(
-            new Error(
-              `hoverfly exited early with code ${code}${stderr ? `: ${stderr}` : ""}`,
-            ),
-          );
-        }
+      child.once("error", (err) => {
+        aborted = true;
+        reject(err);
+      });
+      child.once("close", (code, signal) => {
+        aborted = true;
+        const reason =
+          signal !== null ? `signal ${signal}` : `code ${code ?? "unknown"}`;
+        reject(
+          new Error(
+            `hoverfly exited early with ${reason}${stderr ? `: ${stderr.trim()}` : ""}`,
+          ),
+        );
       });
     });
+    // Prevent unhandled rejection if healthCheck settles first.
+    spawnError.catch(() => {});
 
     const healthCheck = (async () => {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + this.startupTimeoutMs;
       let lastError: unknown;
-      while (Date.now() < deadline) {
+      while (!aborted && Date.now() < deadline) {
         try {
-          const res = await fetch(`http://localhost:${this.adminPort}/api/health`);
+          const res = await this.fetchImpl(
+            `http://localhost:${this.adminPort}/api/health`,
+            { signal: AbortSignal.timeout(1000) },
+          );
           if (res.ok) return;
           lastError = new Error(`health check returned status ${res.status}`);
         } catch (err) {
           lastError = err;
         }
+        if (aborted) break;
         await new Promise((r) => setTimeout(r, 100));
       }
+      if (aborted) return;
       throw new Error(
-        `hoverfly did not become healthy within 5s on admin port ${this.adminPort}: ${String(lastError)}`,
+        `hoverfly did not become healthy within ${this.startupTimeoutMs}ms on admin port ${this.adminPort}: ${String(lastError)}`,
       );
     })();
 
-    await Promise.race([healthCheck, spawnError]);
+    try {
+      await Promise.race([healthCheck, spawnError]);
+    } catch (err) {
+      aborted = true;
+      await this.stop();
+      throw err;
+    }
   }
 
   async stop(): Promise<void> {
     const child = this.process;
     if (!child) return;
 
+    if (child.exitCode !== null || child.signalCode !== null) {
+      this.process = undefined;
+      return;
+    }
+
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 2000);
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+        resolve();
+      }, 2000);
       child.once("exit", () => {
         clearTimeout(timer);
         resolve();
@@ -90,11 +131,14 @@ export class HoverflyController {
   }
 
   async setSimulation(simulation: unknown): Promise<void> {
-    const res = await fetch(`http://localhost:${this.adminPort}/api/v2/simulation`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(simulation),
-    });
+    const res = await this.fetchImpl(
+      `http://localhost:${this.adminPort}/api/v2/simulation`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(simulation),
+      },
+    );
     if (!res.ok) {
       throw new Error(
         `failed to set simulation: ${res.status} ${res.statusText} - ${await res.text()}`,
@@ -102,10 +146,35 @@ export class HoverflyController {
     }
   }
 
+  async loadSimulationFile(filePath: string): Promise<void> {
+    let raw: string;
+    try {
+      raw = readFileSync(filePath, "utf-8");
+    } catch (err) {
+      throw new Error(
+        `Failed to read Hoverfly simulation file "${filePath}": ${(err as Error).message}`,
+      );
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(
+        `Failed to parse Hoverfly simulation file "${filePath}" as JSON: ${(err as Error).message}`,
+      );
+    }
+
+    await this.setSimulation(parsed);
+  }
+
   async clearSimulation(): Promise<void> {
-    const res = await fetch(`http://localhost:${this.adminPort}/api/v2/simulation`, {
-      method: "DELETE",
-    });
+    const res = await this.fetchImpl(
+      `http://localhost:${this.adminPort}/api/v2/simulation`,
+      {
+        method: "DELETE",
+      },
+    );
     if (!res.ok) {
       throw new Error(
         `failed to clear simulation: ${res.status} ${res.statusText} - ${await res.text()}`,

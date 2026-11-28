@@ -1,15 +1,61 @@
 #!/usr/bin/env node
-// Intentionally untested: thin CLI wiring (prompts + command dispatch) over
-// modules (config/maestro/hoverfly) that carry the actual logic and tests.
 import { Command } from "commander";
+import { existsSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { loadConfig, writeConfig, type Config } from "./config.js";
-import { runMaestroFlow } from "./maestro.js";
-import { HoverflyController } from "./hoverfly.js";
+import { pathToFileURL } from "node:url";
+import { loadConfig, writeConfig, type Config, type LoginConfig } from "./config.js";
+import {
+  clearAndroidProxy,
+  setAndroidProxy,
+  trustCaCert,
+  type Platform,
+} from "./device.js";
+import { HoverflyController, type HoverflyOptions } from "./hoverfly.js";
+import {
+  runMaestroFlow,
+  type MaestroResult,
+  type MaestroRunOptions,
+} from "./maestro.js";
+import {
+  runPreflight,
+  redactSecrets,
+  type PreflightDependencies,
+} from "./preflight.js";
 
-const CONFIG_PATH = "mobile-test-automator.config.json";
+const DEFAULT_CONFIG_PATH = "mobile-test-automator.config.json";
 
-export async function initLogin(): Promise<void> {
+export interface RunOptions {
+  configPath?: string;
+  simulationPath?: string;
+  platform?: Platform;
+  device?: string;
+  junitOutput?: string;
+  debugOutput?: string;
+  includeTags?: string[];
+  excludeTags?: string[];
+  skipHoverfly?: boolean;
+  skipPreflight?: boolean;
+  androidProxy?: boolean;
+  /** Suppress forwarding Maestro stdout/stderr (useful in unit tests). */
+  quiet?: boolean;
+}
+
+export interface RunDependencies {
+  createHoverfly?: (
+    options: HoverflyOptions,
+  ) => Pick<HoverflyController, "start" | "stop" | "loadSimulationFile" | "proxyPort">;
+  runPreflightFn?: typeof runPreflight;
+  runMaestroFn?: (
+    flowPath: string,
+    options?: MaestroRunOptions,
+    binary?: string,
+  ) => Promise<MaestroResult>;
+  preflightDeps?: PreflightDependencies;
+  setAndroidProxyFn?: typeof setAndroidProxy;
+  clearAndroidProxyFn?: typeof clearAndroidProxy;
+}
+
+export async function initLogin(configPath = DEFAULT_CONFIG_PATH): Promise<void> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const mode = (await rl.question("Login mode (api/ui): ")).trim().toLowerCase();
@@ -17,57 +63,346 @@ export async function initLogin(): Promise<void> {
       throw new Error(`Invalid mode "${mode}", expected "api" or "ui"`);
     }
 
-    let login: Config["preflight"]["login"];
+    let login: LoginConfig;
     if (mode === "api") {
       const endpoint = (await rl.question("Auth endpoint URL: ")).trim();
-      const tokenPath = (await rl.question("JSON path to token/session in response (e.g. data.token): ")).trim();
-      login = { mode, endpoint, tokenPath };
+      const tokenPath = (
+        await rl.question("JSON path to token/session in response (e.g. data.token): ")
+      ).trim();
+      const bodyRaw = (
+        await rl.question(
+          'Optional JSON request body (supports ${ENV_VAR}, leave blank for none): ',
+        )
+      ).trim();
+      const envVar = (
+        await rl.question("Maestro env var name for token [PREFLIGHT_TOKEN]: ")
+      ).trim();
+      const deepLinkUrl = (
+        await rl.question(
+          'Optional deep link URL template (e.g. myapp://login?token=${token}, leave blank for env-only): ',
+        )
+      ).trim();
+
+      let body: Record<string, unknown> | undefined;
+      if (bodyRaw) {
+        const parsed: unknown = JSON.parse(bodyRaw);
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Request body must be a JSON object");
+        }
+        body = parsed as Record<string, unknown>;
+      }
+
+      let inject: Extract<LoginConfig, { mode: "api" }>["inject"];
+      if (deepLinkUrl) {
+        const platform = (
+          await rl.question(
+            "Deep link target platform (android/ios, leave blank to choose via --platform at runtime): ",
+          )
+        )
+          .trim()
+          .toLowerCase();
+        if (platform !== "" && platform !== "android" && platform !== "ios") {
+          throw new Error(`Invalid platform "${platform}", expected "android", "ios", or blank`);
+        }
+        inject = {
+          method: "deeplink",
+          urlTemplate: deepLinkUrl,
+          ...(platform ? { platform } : {}),
+        };
+      }
+
+      login = {
+        mode,
+        endpoint,
+        tokenPath,
+        ...(body ? { body } : {}),
+        ...(envVar ? { envVar } : {}),
+        ...(inject ? { inject } : {}),
+      };
     } else {
-      const flowPath = (await rl.question("Path to Maestro flow that performs the real UI login: ")).trim();
+      const flowPath = (
+        await rl.question("Path to Maestro flow that performs the real UI login: ")
+      ).trim();
       login = { mode, flowPath };
     }
 
-    writeConfig({ preflight: { login } }, CONFIG_PATH);
-    console.log(`Wrote preflight.login config to ${CONFIG_PATH}`);
+    let existing: Config = {};
+    if (existsSync(configPath)) {
+      try {
+        existing = loadConfig(configPath);
+      } catch (err) {
+        throw new Error(
+          `Existing config at "${configPath}" is invalid and would be overwritten (${(err as Error).message}). Fix or remove it before re-running "init login".`,
+        );
+      }
+    }
+
+    writeConfig({ ...existing, preflight: { login } }, configPath);
+    console.log(`Wrote preflight.login config to ${configPath}`);
   } finally {
     rl.close();
   }
 }
 
-export async function run(flowPath: string, configPath?: string): Promise<{ passed: boolean }> {
-  const config = loadConfig(configPath);
-  void config; // preflight wiring (api/ui session capture) lands once the pre-flight module exists
+export async function run(
+  flowPath: string,
+  configPathOrOptions?: string | RunOptions,
+  deps: RunDependencies = {},
+): Promise<{ passed: boolean }> {
+  const options: RunOptions =
+    typeof configPathOrOptions === "string"
+      ? { configPath: configPathOrOptions }
+      : (configPathOrOptions ?? {});
 
-  const hoverfly = new HoverflyController();
-  await hoverfly.start();
+  let config: Config = {};
+  if (options.configPath) {
+    config = loadConfig(options.configPath);
+  } else if (existsSync(DEFAULT_CONFIG_PATH)) {
+    config = loadConfig(DEFAULT_CONFIG_PATH);
+  }
+
+  // 1. Pre-flight runs BEFORE Hoverfly starts so auth always hits the real backend directly.
+  let preflightEnv: Record<string, string> = {};
+  const secretsToRedact: string[] = [];
+  if (!options.skipPreflight && config.preflight) {
+    const runPreflightFn = deps.runPreflightFn ?? runPreflight;
+    const preflightResult = await runPreflightFn(config.preflight, {
+      device: options.device,
+      platform: options.platform,
+      ...deps.preflightDeps,
+    });
+    preflightEnv = preflightResult.env;
+    if (preflightResult.token) {
+      secretsToRedact.push(preflightResult.token);
+    }
+    secretsToRedact.push(...Object.values(preflightEnv));
+  }
+
+  // 2. Start Hoverfly in Spy mode (unless explicitly disabled) and load simulation if configured.
+  const hoverflyEnabled =
+    !options.skipHoverfly && config.hoverfly?.enabled !== false;
+  const manageAndroidProxy =
+    hoverflyEnabled && (options.androidProxy ?? config.hoverfly?.androidProxy ?? false);
+
+  let hoverfly:
+    | Pick<HoverflyController, "start" | "stop" | "loadSimulationFile" | "proxyPort">
+    | undefined;
+  let proxyConfigured = false;
+  let cleanedUp = false;
+
+  const cleanup = async (): Promise<void> => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (proxyConfigured) {
+      const clearProxyFn = deps.clearAndroidProxyFn ?? clearAndroidProxy;
+      try {
+        await clearProxyFn({ device: options.device });
+      } catch {
+        // Best-effort cleanup so Hoverfly still stops.
+      }
+    }
+    if (hoverfly) {
+      await hoverfly.stop();
+    }
+  };
+
+  const onSignal = (signal: NodeJS.Signals): void => {
+    void cleanup().finally(() => {
+      process.exitCode = signal === "SIGINT" ? 130 : 143;
+    });
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
   try {
-    const result = await runMaestroFlow(flowPath);
-    console.log(result.passed ? "PASS" : "FAIL");
-    process.exitCode = result.passed ? 0 : 1;
+    if (hoverflyEnabled) {
+      const createHoverfly =
+        deps.createHoverfly ?? ((opts: HoverflyOptions) => new HoverflyController(opts));
+      hoverfly = createHoverfly({
+        proxyPort: config.hoverfly?.proxyPort,
+        adminPort: config.hoverfly?.adminPort,
+      });
+      await hoverfly.start();
+    }
+
+    const simulationPath =
+      options.simulationPath ?? config.hoverfly?.simulationPath;
+    if (hoverfly && simulationPath) {
+      await hoverfly.loadSimulationFile(simulationPath);
+    }
+
+    if (hoverfly && manageAndroidProxy) {
+      const setProxyFn = deps.setAndroidProxyFn ?? setAndroidProxy;
+      await setProxyFn({ port: hoverfly.proxyPort, device: options.device });
+      proxyConfigured = true;
+    }
+
+    const runMaestroFn = deps.runMaestroFn ?? runMaestroFlow;
+    const result = await runMaestroFn(flowPath, {
+      env: Object.keys(preflightEnv).length > 0 ? preflightEnv : undefined,
+      device: options.device,
+      junitOutput: options.junitOutput,
+      debugOutput: options.debugOutput,
+      includeTags: options.includeTags,
+      excludeTags: options.excludeTags,
+    });
+
+    if (!options.quiet) {
+      if (result.stdout) {
+        process.stdout.write(redactSecrets(result.stdout, secretsToRedact));
+      }
+      if (result.stderr) {
+        process.stderr.write(redactSecrets(result.stderr, secretsToRedact));
+      }
+      console.log(result.passed ? "PASS" : "FAIL");
+    }
     return { passed: result.passed };
   } finally {
-    await hoverfly.stop();
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    await cleanup();
   }
 }
 
-const program = new Command();
-program.name("mobile-test-automator").description("AI-directed mobile test automation CLI (Maestro-based)");
+function splitTags(value: string | undefined): string[] | undefined {
+  if (!value) return undefined;
+  const tags = value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return tags.length > 0 ? tags : undefined;
+}
 
-const init = program.command("init").description("Interactive setup wizards");
-init
-  .command("login")
-  .description("Configure the preflight login primitive (api or ui mode)")
-  .action(initLogin);
+function buildProgram(): Command {
+  const program = new Command();
+  program
+    .name("mobile-test-automator")
+    .description("AI-directed mobile test automation CLI (Maestro-based)");
 
-program
-  .command("run")
-  .argument("<flowPath>", "Path to a Maestro flow file")
-  .description("Run a Maestro flow and report pass/fail")
-  .action(async (flowPath: string) => {
-    await run(flowPath);
-  });
+  const init = program.command("init").description("Interactive setup wizards");
+  init
+    .command("login")
+    .description("Configure the preflight login primitive (api or ui mode)")
+    .option("-c, --config <path>", "Config file path", DEFAULT_CONFIG_PATH)
+    .action(async (opts: { config: string }) => {
+      await initLogin(opts.config);
+    });
+
+  program
+    .command("run")
+    .argument("<flowPath>", "Path to a Maestro flow file or directory")
+    .option("-c, --config <path>", "Path to mobile-test-automator config file")
+    .option("-s, --simulation <path>", "Path to Hoverfly simulation JSON file")
+    .option("-p, --platform <platform>", "Target platform (android or ios)")
+    .option("-d, --device <id>", "Target Android serial or iOS Simulator UDID")
+    .option("--junit <path>", "Write JUnit XML report to path")
+    .option("--debug-output <dir>", "Write Maestro debug logs and screenshots to dir")
+    .option("--include-tags <tags>", "Comma-separated Maestro tags to include")
+    .option("--exclude-tags <tags>", "Comma-separated Maestro tags to exclude")
+    .option("--android-proxy", "Route Android emulator HTTP proxy through Hoverfly after preflight")
+    .option("--no-hoverfly", "Skip starting Hoverfly proxy")
+    .option("--no-preflight", "Skip preflight login step")
+    .description("Run a Maestro flow with preflight login and Hoverfly Spy mocking")
+    .action(
+      async (
+        flowPath: string,
+        opts: {
+          config?: string;
+          simulation?: string;
+          platform?: string;
+          device?: string;
+          junit?: string;
+          debugOutput?: string;
+          includeTags?: string;
+          excludeTags?: string;
+          androidProxy?: boolean;
+          hoverfly: boolean;
+          preflight: boolean;
+        },
+      ) => {
+        if (opts.platform && opts.platform !== "android" && opts.platform !== "ios") {
+          throw new Error(
+            `Invalid platform "${opts.platform}", expected "android" or "ios"`,
+          );
+        }
+        const { passed } = await run(flowPath, {
+          configPath: opts.config,
+          simulationPath: opts.simulation,
+          platform: opts.platform as Platform | undefined,
+          device: opts.device,
+          junitOutput: opts.junit,
+          debugOutput: opts.debugOutput,
+          includeTags: splitTags(opts.includeTags),
+          excludeTags: splitTags(opts.excludeTags),
+          androidProxy: opts.androidProxy,
+          skipHoverfly: !opts.hoverfly,
+          skipPreflight: !opts.preflight,
+        });
+        process.exitCode = passed ? 0 : 1;
+      },
+    );
+
+  const device = program
+    .command("device")
+    .description("Android emulator & iOS Simulator helpers (CA cert, proxy)");
+
+  device
+    .command("trust-cert")
+    .requiredOption("-p, --platform <platform>", "Target platform (android or ios)")
+    .requiredOption("--cert <path>", "Path to root CA PEM certificate (e.g. Hoverfly CA)")
+    .option("-d, --device <id>", "Target Android serial or iOS Simulator UDID")
+    .description("Install a proxy root CA certificate on an Android emulator or iOS Simulator")
+    .action(async (opts: { platform: string; cert: string; device?: string }) => {
+      if (opts.platform !== "android" && opts.platform !== "ios") {
+        throw new Error(`Invalid platform "${opts.platform}", expected "android" or "ios"`);
+      }
+      const res = await trustCaCert({
+        platform: opts.platform as Platform,
+        certPath: opts.cert,
+        device: opts.device,
+      });
+      console.log(`Installed root CA on ${res.platform} (${res.target})`);
+    });
+
+  device
+    .command("proxy-set")
+    .option("--host <host>", "Proxy host reachable from Android emulator", "10.0.2.2")
+    .option("--port <port>", "Proxy port", "8500")
+    .option("-d, --device <id>", "Target Android serial")
+    .description("Configure global HTTP proxy on an Android emulator")
+    .action(async (opts: { host: string; port: string; device?: string }) => {
+      const port = Number(opts.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error(`Invalid port "${opts.port}"`);
+      }
+      await setAndroidProxy({ host: opts.host, port, device: opts.device });
+      console.log(`Configured Android HTTP proxy to ${opts.host}:${port}`);
+    });
+
+  device
+    .command("proxy-clear")
+    .option("-d, --device <id>", "Target Android serial")
+    .description("Clear global HTTP proxy on an Android emulator")
+    .action(async (opts: { device?: string }) => {
+      await clearAndroidProxy({ device: opts.device });
+      console.log("Cleared Android HTTP proxy");
+    });
+
+  return program;
+}
+
+function isDirectExecution(): boolean {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(argv1)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(argv1).href;
+  }
+}
 
 // Only parse argv when run directly as the CLI, not when imported as a library (e.g. by action-entry.ts).
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectExecution()) {
+  const program = buildProgram();
   program.parseAsync(process.argv);
 }
