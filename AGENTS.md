@@ -23,7 +23,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `src/ai/provider.ts` / `src/ai/provider.test.ts` | Zero-dependency multimodal LLM provider interface (`anthropic` + `openai` via Node 20 `fetch`), `normalizeBaseUrl`, bounded UTF-8 prefix reader, and `loadImageAsContentPart`. |
 | `src/ai/generate.ts` / `src/ai/generate.test.ts` | Offline Maestro YAML generator (`generateMaestroFlow`, `extractYamlBlock`, `validateMaestroFlowYaml`) with structural validation + repair loop. |
 | `src/ai/triage.ts` / `src/ai/triage.test.ts` | Async post-failure triage (`triageFailure`, `collectDebugArtifacts`, `formatTriageMarkdown`, `triageReportSchema`) — strictly read-only on test flows, outputs Markdown/JSON reports for human PR review. |
-| `src/action-entry.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`. |
+| `src/action-entry.ts`, `src/action-bundle.test.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`, bundled standalone via `esbuild` to `dist/action-entry.cjs` (verified without `node_modules`). |
 | `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
 | `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |
 | `docs/architecture.md` | Layer diagram & distribution model (adopters install CLI/Action, never clone this repo). |
@@ -38,9 +38,10 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 4. **No silent runtime self-healing**: AI only generates YAML offline (for human PR review) and triages failures asynchronously after deterministic test runs.
 5. **Testability without network/binaries**: All external tools (`fetch`, `adb`, `xcrun`, `openssl`, `maestro`, `hoverfly`) must remain injectable so `npm test` runs fast and deterministically in offline sandboxes.
 
-## Commands
-- `npm run build` — compiles TypeScript (`tsc`, `strict: true`, ESM `NodeNext`) to `dist/`.
-- `npm test` — runs `node --test dist/**/*.test.js`.
+## Commands & Conventions
+- `npm run build && npm test` — always build before testing (`npm test` runs compiled JS in `dist/` via `node --test "dist/**/*.test.js"`, including the isolated Action bundle smoke test).
+- `npm run build` — compiles TypeScript (`tsc`, `strict: true`, ESM `NodeNext`) to `dist/` and bundles the standalone GitHub Action to `dist/action-entry.cjs` (`esbuild`). Note: `dist/` is gitignored on `main` and only committed on published Action release tags.
+- **Zod v4 (`^4.6.7`)**: use 2-argument `z.record(keySchema, valueSchema)` and `z.ZodType` (not deprecated `z.ZodTypeAny`).
 - `node dist/cli.js --help` — inspect CLI commands/options.
 
 ## Current Backlog

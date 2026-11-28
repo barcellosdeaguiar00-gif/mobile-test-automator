@@ -42,4 +42,4 @@ outputs:
     description: 'Whether the flow passed ("true"/"false")'
 runs:
   using: 'node20'
-  main: 'dist/action-entry.js'
+  main: 'dist/action-entry.cjs'

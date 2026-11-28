@@ -569,3 +569,61 @@ test("CLI generate rejects invalid --max-attempts values", async () => {
     );
   }
 });
+
+test("triageCommand() automatically passes resolved preflight secrets to secretsToRedact", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login",
+            body: { password: "${QA_SECRET_PASS}" },
+            tokenPath: "token",
+            envVar: "AUTH_TOKEN",
+          },
+        },
+      },
+      configPath,
+    );
+
+    let capturedSecrets: string[] | undefined;
+    await triageCommand(
+      {
+        flowPath: "flows/checkout.yaml",
+        configPath,
+        secretsToRedact: ["extra-secret"],
+        quiet: true,
+      },
+      {
+        env: { QA_SECRET_PASS: "p@ssword123", AUTH_TOKEN: "live-tok-999" },
+        createProvider: () => ({
+          name: "anthropic",
+          model: "claude-sonnet-4-20250514",
+          complete: async () => ({ text: "{}", model: "claude-sonnet-4-20250514" }),
+        }),
+        triageFn: async (opts) => {
+          capturedSecrets = opts.secretsToRedact;
+          return {
+            report: {
+              classification: "unknown",
+              confidence: "low",
+              summary: "s",
+              rootCause: "r",
+            },
+            markdown: "# report\n",
+            model: "claude-sonnet-4-20250514",
+            provider: "anthropic",
+            artifactsCollected: { images: [], textFiles: [] },
+          };
+        },
+      },
+    );
+
+    assert.ok(capturedSecrets);
+    assert.ok(capturedSecrets.includes("p@ssword123"));
+    assert.ok(capturedSecrets.includes("live-tok-999"));
+    assert.ok(capturedSecrets.includes("extra-secret"));
+  });
+});

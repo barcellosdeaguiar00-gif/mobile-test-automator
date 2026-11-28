@@ -25,7 +25,7 @@ const MAX_TEXT_ARTIFACT_CHARS = 16_000;
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const TEXT_EXTENSIONS = new Set([".log", ".txt", ".json", ".xml", ".yaml", ".yml"]);
 
-function optionalNullable<T extends z.ZodTypeAny>(schema: T) {
+function optionalNullable<T extends z.ZodType>(schema: T) {
   return z.preprocess(
     (val) => (val === null ? undefined : val),
     schema.optional(),

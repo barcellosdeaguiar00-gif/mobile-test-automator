@@ -95,6 +95,7 @@ export interface TriageCommandOptions {
   junitPath?: string;
   outputPath?: string;
   jsonOutputPath?: string;
+  secretsToRedact?: string[];
   configPath?: string;
   provider?: AiProviderName;
   model?: string;
@@ -107,6 +108,7 @@ export interface TriageCommandOptions {
 export interface TriageCommandDependencies {
   createProvider?: typeof createProviderFromConfig;
   triageFn?: typeof triageFailure;
+  env?: NodeJS.ProcessEnv;
 }
 
 function loadOptionalConfig(configPath?: string): Config {
@@ -417,6 +419,42 @@ export async function generateCommand(
   return result;
 }
 
+function collectConfiguredSecrets(
+  config: Config,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const secretValues = new Set<string>();
+  const envVarNames = new Set<string>();
+
+  if (config.preflight?.login.mode === "api") {
+    envVarNames.add(config.preflight.login.envVar ?? "PREFLIGHT_TOKEN");
+    const serialized = JSON.stringify({
+      endpoint: config.preflight.login.endpoint,
+      headers: config.preflight.login.headers,
+      body: config.preflight.login.body,
+    });
+    for (const match of serialized.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+      if (match[1]) envVarNames.add(match[1]);
+    }
+  } else if (config.preflight?.login.mode === "ui" && config.preflight.login.env) {
+    for (const [k, v] of Object.entries(config.preflight.login.env)) {
+      envVarNames.add(k);
+      for (const match of v.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+        if (match[1]) envVarNames.add(match[1]);
+      }
+    }
+  }
+
+  for (const name of envVarNames) {
+    const val = env[name];
+    if (val && val.trim().length > 0) {
+      secretValues.add(val);
+    }
+  }
+
+  return [...secretValues];
+}
+
 export async function triageCommand(
   options: TriageCommandOptions,
   deps: TriageCommandDependencies = {},
@@ -428,6 +466,12 @@ export async function triageCommand(
     deps.createProvider,
   );
   const triageFn = deps.triageFn ?? triageFailure;
+  const secretsToRedact = [
+    ...new Set([
+      ...collectConfiguredSecrets(config, deps.env),
+      ...(options.secretsToRedact ?? []),
+    ]),
+  ];
 
   const result = await triageFn(
     {
@@ -440,6 +484,7 @@ export async function triageCommand(
       junitPath: options.junitPath,
       outputPath: options.outputPath,
       jsonOutputPath: options.jsonOutputPath,
+      ...(secretsToRedact.length > 0 ? { secretsToRedact } : {}),
     },
     provider,
   );
