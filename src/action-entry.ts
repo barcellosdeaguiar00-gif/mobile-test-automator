@@ -1,4 +1,6 @@
 import * as core from "@actions/core";
+import { existsSync } from "node:fs";
+import type { AiProviderName } from "./ai/provider.js";
 import { run } from "./cli.js";
 import type { Platform } from "./device.js";
 
@@ -18,7 +20,19 @@ function splitTags(value: string): string[] | undefined {
   return tags.length > 0 ? tags : undefined;
 }
 
+function setReportOutputs(reportPath?: string, reportJsonPath?: string): void {
+  if (reportPath && existsSync(reportPath)) {
+    core.setOutput("report-path", reportPath);
+  }
+  if (reportJsonPath && existsSync(reportJsonPath)) {
+    core.setOutput("report-json-path", reportJsonPath);
+  }
+}
+
 async function main(): Promise<void> {
+  let reportPath: string | undefined;
+  let reportJsonPath: string | undefined;
+  let runInvoked = false;
   try {
     const flowPath = core.getInput("flow-path", { required: true });
     const configPath = core.getInput("config-path") || undefined;
@@ -39,6 +53,29 @@ async function main(): Promise<void> {
     const skipPreflight = optionalBooleanInput("skip-preflight");
     const androidProxy = optionalBooleanInput("android-proxy");
 
+    reportPath = core.getInput("report-path") || undefined;
+    reportJsonPath = core.getInput("report-json-path") || undefined;
+    const triageOnFailure = optionalBooleanInput("triage-on-failure");
+    const captureDeviceLogs = optionalBooleanInput("capture-device-logs");
+    const stepSummary = optionalBooleanInput("step-summary");
+    const aiProviderRaw = core.getInput("ai-provider").trim().toLowerCase();
+    if (aiProviderRaw && aiProviderRaw !== "anthropic" && aiProviderRaw !== "openai") {
+      throw new Error(
+        `Invalid ai-provider "${aiProviderRaw}", expected "anthropic" or "openai"`,
+      );
+    }
+    const aiProvider = (aiProviderRaw || undefined) as AiProviderName | undefined;
+    const aiModel = core.getInput("ai-model") || undefined;
+
+    const envStepSummary = process.env.GITHUB_STEP_SUMMARY || undefined;
+    const stepSummaryPath =
+      stepSummary === true
+        ? envStepSummary
+        : stepSummary === undefined && (reportPath || reportJsonPath)
+          ? envStepSummary
+          : undefined;
+
+    runInvoked = true;
     const { passed } = await run(flowPath, {
       configPath,
       simulationPath,
@@ -51,12 +88,24 @@ async function main(): Promise<void> {
       skipHoverfly,
       skipPreflight,
       androidProxy,
+      reportPath,
+      reportJsonPath,
+      triageOnFailure,
+      captureDeviceLogs,
+      stepSummaryPath,
+      aiProvider,
+      aiModel,
     });
     core.setOutput("passed", String(passed));
+    setReportOutputs(reportPath, reportJsonPath);
     if (!passed) {
       core.setFailed(`Maestro flow "${flowPath}" failed`);
     }
   } catch (error) {
+    core.setOutput("passed", "false");
+    if (runInvoked) {
+      setReportOutputs(reportPath, reportJsonPath);
+    }
     const message = error instanceof Error ? error.message : String(error);
     core.setFailed(message);
   }

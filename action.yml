@@ -37,9 +37,34 @@ inputs:
   android-proxy:
     description: 'Set to "true" or "false" to override config hoverfly.androidProxy'
     required: false
+  report-path:
+    description: 'Optional path to write Markdown execution report (generated on pass, fail, and error)'
+    required: false
+  report-json-path:
+    description: 'Optional path to write AI-consumable JSON execution report (generated on pass, fail, and error)'
+    required: false
+  triage-on-failure:
+    description: 'Set to "true" to run async post-failure AI triage after deterministic run'
+    required: false
+  capture-device-logs:
+    description: 'Set to "true" to capture native device logs (adb logcat / simctl log) on failure'
+    required: false
+  step-summary:
+    description: 'Set to "true" or "false" to control appending the Markdown report to $GITHUB_STEP_SUMMARY'
+    required: false
+  ai-provider:
+    description: 'Optional AI provider override ("anthropic" or "openai") for triage-on-failure'
+    required: false
+  ai-model:
+    description: 'Optional LLM model override for triage-on-failure'
+    required: false
 outputs:
   passed:
     description: 'Whether the flow passed ("true"/"false")'
+  report-path:
+    description: 'Path to the generated Markdown execution report (if written)'
+  report-json-path:
+    description: 'Path to the generated JSON execution report (if written)'
 runs:
   using: 'node20'
   main: 'dist/action-entry.cjs'

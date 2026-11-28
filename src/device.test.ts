@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  captureDeviceLogs,
   clearAndroidProxy,
   openDeepLink,
   setAndroidProxy,
@@ -185,4 +186,259 @@ test("setAndroidProxy and clearAndroidProxy invoke adb settings and validate inp
     () => setAndroidProxy({ port: 70000, exec }),
     /Invalid Android proxy port/,
   );
+});
+
+test("captureDeviceLogs runs adb logcat with device and writes nested output file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mta-logs-android-"));
+  const outputPath = join(dir, "nested", "dir", "android.log");
+
+  try {
+    const sampleLogs = "01-01 12:00:00.000 I/ActivityManager: Start proc\n01-01 12:00:01.000 E/App: Crash\n";
+    const { calls, exec } = recordingExec(() => ({
+      exitCode: 0,
+      stdout: sampleLogs,
+      stderr: "",
+    }));
+
+    const res = await captureDeviceLogs({
+      platform: "android",
+      outputPath,
+      device: "emulator-5554",
+      exec,
+    });
+
+    assert.deepEqual(calls, [
+      {
+        binary: "adb",
+        args: ["-s", "emulator-5554", "logcat", "-d", "-t", "400"],
+      },
+    ]);
+    assert.deepEqual(res, {
+      platform: "android",
+      outputPath,
+      lineCount: 2,
+      byteLength: Buffer.byteLength(sampleLogs, "utf-8"),
+      truncated: false,
+    });
+    assert.equal(readFileSync(outputPath, "utf-8"), sampleLogs);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("captureDeviceLogs runs xcrun simctl spawn booted log show on iOS and handles empty output", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mta-logs-ios-"));
+  const outputPath = join(dir, "ios.log");
+
+  try {
+    const { calls, exec } = recordingExec(() => ({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    }));
+
+    const res = await captureDeviceLogs({
+      platform: "ios",
+      outputPath,
+      exec,
+    });
+
+    assert.deepEqual(calls, [
+      {
+        binary: "xcrun",
+        args: [
+          "simctl",
+          "spawn",
+          "booted",
+          "log",
+          "show",
+          "--last",
+          "2m",
+          "--style",
+          "compact",
+        ],
+      },
+    ]);
+    assert.deepEqual(res, {
+      platform: "ios",
+      outputPath,
+      lineCount: 0,
+      byteLength: 0,
+      truncated: false,
+    });
+    assert.equal(readFileSync(outputPath, "utf-8"), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("captureDeviceLogs keeps UTF-8 tail safely when output exceeds maxBytes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mta-logs-trunc-"));
+  const outputPath = join(dir, "truncated.log");
+
+  try {
+    // Prefix with multi-byte UTF-8 emojis so slicing at maxBytes lands inside a 4-byte character.
+    const oldLines = "old line 1\nold line 2 💥💥💥\n";
+    const recentCrash = "FATAL EXCEPTION: main\njava.lang.IllegalStateException: boom\n";
+    const fullLogs = `${oldLines}${recentCrash}`;
+    const recentBytes = Buffer.byteLength(recentCrash, "utf-8");
+    // Choose maxBytes slightly larger than recentCrash so the slice lands mid-emoji.
+    const maxBytes = recentBytes + 5;
+
+    const { exec } = recordingExec(() => ({
+      exitCode: 0,
+      stdout: fullLogs,
+      stderr: "",
+    }));
+
+    const res = await captureDeviceLogs({
+      platform: "android",
+      outputPath,
+      maxLines: 250,
+      maxBytes,
+      exec,
+    });
+
+    const written = readFileSync(outputPath, "utf-8");
+    assert.equal(res.truncated, true);
+    assert.equal(res.byteLength, Buffer.byteLength(written, "utf-8"));
+    assert.ok(written.startsWith(`...[truncated to last ${maxBytes} bytes]\n`));
+    assert.ok(written.endsWith(recentCrash));
+    assert.ok(!written.includes("old line 1"));
+    assert.ok(!written.includes("\uFFFD"), "must not contain replacement characters from split UTF-8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("captureDeviceLogs validates maxLines/maxBytes/outputPath and propagates command errors", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mta-logs-err-"));
+  const outputPath = join(dir, "err.log");
+
+  try {
+    const { exec: okExec } = recordingExec();
+
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(
+        () =>
+          captureDeviceLogs({
+            platform: "android",
+            outputPath,
+            maxLines: bad,
+            exec: okExec,
+          }),
+        /Invalid maxLines/,
+      );
+      await assert.rejects(
+        () =>
+          captureDeviceLogs({
+            platform: "ios",
+            outputPath,
+            maxBytes: bad,
+            exec: okExec,
+          }),
+        /Invalid maxBytes/,
+      );
+    }
+
+    await assert.rejects(
+      () =>
+        captureDeviceLogs({
+          platform: "android",
+          outputPath: "   ",
+          exec: okExec,
+        }),
+      /Invalid outputPath/,
+    );
+
+    const { exec: androidFailExec } = recordingExec(() => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "device offline",
+    }));
+    await assert.rejects(
+      () =>
+        captureDeviceLogs({
+          platform: "android",
+          outputPath,
+          exec: androidFailExec,
+        }),
+      /Android device logcat capture failed \(adb exited with code 1\): device offline/,
+    );
+
+    const { exec: iosFailExec } = recordingExec(() => ({
+      exitCode: 2,
+      stdout: "",
+      stderr: "Invalid device: booted",
+    }));
+    await assert.rejects(
+      () =>
+        captureDeviceLogs({
+          platform: "ios",
+          outputPath,
+          exec: iosFailExec,
+        }),
+      /iOS simulator log capture failed \(xcrun exited with code 2\): Invalid device: booted/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("captureDeviceLogs redacts raw and URL-encoded deep-link secrets in written device.log and errors", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mta-logs-redact-"));
+  const outputPath = join(dir, "device.log");
+  const deepLinkToken = "jwt+secret/token=42";
+  const encodedToken = encodeURIComponent(deepLinkToken);
+
+  try {
+    const rawLogs = [
+      `01-01 12:00:00.000 I/ActivityTaskManager: START u0 {dat=myapp://login?token=${encodedToken}}`,
+      `01-01 12:00:01.000 D/AuthManager: stored raw token=${deepLinkToken}`,
+      "",
+    ].join("\n");
+
+    const { exec } = recordingExec(() => ({
+      exitCode: 0,
+      stdout: rawLogs,
+      stderr: "",
+    }));
+
+    const res = await captureDeviceLogs({
+      platform: "android",
+      outputPath,
+      secretsToRedact: [deepLinkToken],
+      exec,
+    });
+
+    const written = readFileSync(outputPath, "utf-8");
+    assert.equal(written.includes(deepLinkToken), false);
+    assert.equal(written.includes(encodedToken), false);
+    assert.match(written, /dat=myapp:\/\/login\?token=\[REDACTED\]/);
+    assert.match(written, /stored raw token=\[REDACTED\]/);
+    assert.equal(res.byteLength, Buffer.byteLength(written, "utf-8"));
+
+    const { exec: failExec } = recordingExec(() => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: `failed while reading ${encodedToken}`,
+    }));
+
+    await assert.rejects(
+      () =>
+        captureDeviceLogs({
+          platform: "android",
+          outputPath,
+          secretsToRedact: [deepLinkToken],
+          exec: failExec,
+        }),
+      (err: Error) => {
+        assert.equal(err.message.includes(encodedToken), false);
+        assert.match(err.message, /failed while reading \[REDACTED\]/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

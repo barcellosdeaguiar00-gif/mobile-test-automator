@@ -1,17 +1,24 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { existsSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { loadConfig, writeConfig, type Config, type LoginConfig } from "./config.js";
 import {
   createProviderFromConfig,
+  getErrorMessage,
   type AiProviderName,
   type LlmProvider,
 } from "./ai/provider.js";
 import { generateMaestroFlow, type GenerateFlowResult } from "./ai/generate.js";
-import { triageFailure, type TriageResult } from "./ai/triage.js";
 import {
+  collectDebugArtifacts,
+  triageFailure,
+  type TriageResult,
+} from "./ai/triage.js";
+import {
+  captureDeviceLogs,
   clearAndroidProxy,
   setAndroidProxy,
   trustCaCert,
@@ -28,6 +35,15 @@ import {
   redactSecrets,
   type PreflightDependencies,
 } from "./preflight.js";
+import {
+  createTailExcerpt,
+  executionReportSchema,
+  readJunitReport,
+  redactExecutionReport,
+  writeExecutionReport,
+  type ExecutionReport,
+  type JunitTestSummary,
+} from "./report.js";
 
 const DEFAULT_CONFIG_PATH = "mobile-test-automator.config.json";
 
@@ -43,6 +59,15 @@ export interface RunOptions {
   skipHoverfly?: boolean;
   skipPreflight?: boolean;
   androidProxy?: boolean;
+  reportPath?: string;
+  reportJsonPath?: string;
+  triageOnFailure?: boolean;
+  captureDeviceLogs?: boolean;
+  stepSummaryPath?: string;
+  aiProvider?: AiProviderName;
+  aiModel?: string;
+  aiApiKeyEnv?: string;
+  aiBaseUrl?: string;
   /** Suppress forwarding Maestro stdout/stderr (useful in unit tests). */
   quiet?: boolean;
 }
@@ -60,6 +85,10 @@ export interface RunDependencies {
   preflightDeps?: PreflightDependencies;
   setAndroidProxyFn?: typeof setAndroidProxy;
   clearAndroidProxyFn?: typeof clearAndroidProxy;
+  captureDeviceLogsFn?: typeof captureDeviceLogs;
+  createProvider?: typeof createProviderFromConfig;
+  triageFn?: typeof triageFailure;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface GenerateCommandOptions {
@@ -137,6 +166,7 @@ function createConfiguredAiProvider(
     model?: string;
     apiKeyEnv?: string;
     baseUrl?: string;
+    env?: NodeJS.ProcessEnv;
   },
   config: Config,
   createProvider: typeof createProviderFromConfig = createProviderFromConfig,
@@ -147,6 +177,7 @@ function createConfiguredAiProvider(
     model: options.model ?? config.ai?.model,
     apiKeyEnv: options.apiKeyEnv ?? config.ai?.apiKeyEnv,
     baseUrl: options.baseUrl ?? config.ai?.baseUrl,
+    ...(options.env !== undefined ? { env: options.env } : {}),
   });
 }
 
@@ -251,119 +282,383 @@ export async function initLogin(configPath = DEFAULT_CONFIG_PATH): Promise<void>
   }
 }
 
+function resolveDeviceLogPath(options: RunOptions): string {
+  if (options.debugOutput) {
+    return join(options.debugOutput, "device.log");
+  }
+  if (options.reportPath) {
+    return join(dirname(options.reportPath), "device.log");
+  }
+  if (options.reportJsonPath) {
+    return join(dirname(options.reportJsonPath), "device.log");
+  }
+  return "device.log";
+}
+
 export async function run(
   flowPath: string,
   configPathOrOptions?: string | RunOptions,
   deps: RunDependencies = {},
-): Promise<{ passed: boolean }> {
+): Promise<{ passed: boolean; report?: ExecutionReport }> {
   const options: RunOptions =
     typeof configPathOrOptions === "string"
       ? { configPath: configPathOrOptions }
       : (configPathOrOptions ?? {});
 
-  const config = loadOptionalConfig(options.configPath);
-
-  // 1. Pre-flight runs BEFORE Hoverfly starts so auth always hits the real backend directly.
-  let preflightEnv: Record<string, string> = {};
+  const startedAt = Date.now();
+  const warnings: string[] = [];
   const secretsToRedact: string[] = [];
-  if (!options.skipPreflight && config.preflight) {
-    const runPreflightFn = deps.runPreflightFn ?? runPreflight;
-    const preflightResult = await runPreflightFn(config.preflight, {
-      device: options.device,
-      platform: options.platform,
-      ...deps.preflightDeps,
-    });
-    preflightEnv = preflightResult.env;
-    if (preflightResult.token) {
-      secretsToRedact.push(preflightResult.token);
-    }
-    secretsToRedact.push(...Object.values(preflightEnv));
-  }
+  const hasExplicitEnv =
+    deps.env !== undefined || deps.preflightDeps?.env !== undefined;
+  const envSource: NodeJS.ProcessEnv = hasExplicitEnv
+    ? { ...deps.preflightDeps?.env, ...deps.env }
+    : process.env;
 
-  // 2. Start Hoverfly in Spy mode (unless explicitly disabled) and load simulation if configured.
-  const hoverflyEnabled =
-    !options.skipHoverfly && config.hoverfly?.enabled !== false;
-  const manageAndroidProxy =
-    hoverflyEnabled && (options.androidProxy ?? config.hoverfly?.androidProxy ?? false);
+  secretsToRedact.push(
+    ...collectConfiguredSecrets({}, envSource, [
+      options.aiApiKeyEnv,
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+    ]),
+  );
 
-  let hoverfly:
-    | Pick<HoverflyController, "start" | "stop" | "loadSimulationFile" | "proxyPort">
-    | undefined;
-  let proxyConfigured = false;
-  let cleanedUp = false;
-
-  const cleanup = async (): Promise<void> => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    if (proxyConfigured) {
-      const clearProxyFn = deps.clearAndroidProxyFn ?? clearAndroidProxy;
-      try {
-        await clearProxyFn({ device: options.device });
-      } catch {
-        // Best-effort cleanup so Hoverfly still stops.
-      }
-    }
-    if (hoverfly) {
-      await hoverfly.stop();
-    }
-  };
-
-  const onSignal = (signal: NodeJS.Signals): void => {
-    void cleanup().finally(() => {
-      process.exitCode = signal === "SIGINT" ? 130 : 143;
-    });
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  let config: Config = {};
+  let preflightStatus: "skipped" | "passed" | "failed" = "skipped";
+  let preflightMode: "api" | "ui" | undefined;
+  let preflightError: string | undefined;
+  let hoverflyEnabled = !options.skipHoverfly;
+  let simulationPath = options.simulationPath;
+  let manageAndroidProxy = hoverflyEnabled && (options.androidProxy ?? false);
+  let maestroResult: MaestroResult | undefined;
+  let capturedDeviceLogPath: string | undefined;
+  let orchestrationError: unknown;
 
   try {
-    if (hoverflyEnabled) {
-      const createHoverfly =
-        deps.createHoverfly ?? ((opts: HoverflyOptions) => new HoverflyController(opts));
-      hoverfly = createHoverfly({
-        proxyPort: config.hoverfly?.proxyPort,
-        adminPort: config.hoverfly?.adminPort,
+    config = loadOptionalConfig(options.configPath);
+    secretsToRedact.push(
+      ...collectConfiguredSecrets(config, envSource, [
+        options.aiApiKeyEnv,
+        config.ai?.apiKeyEnv,
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+      ]),
+    );
+    hoverflyEnabled =
+      !options.skipHoverfly && config.hoverfly?.enabled !== false;
+    simulationPath = options.simulationPath ?? config.hoverfly?.simulationPath;
+    manageAndroidProxy =
+      hoverflyEnabled &&
+      (options.androidProxy ?? config.hoverfly?.androidProxy ?? false);
+
+    // 1. Pre-flight runs BEFORE Hoverfly starts so auth always hits the real backend directly.
+    let preflightEnv: Record<string, string> = {};
+    if (!options.skipPreflight && config.preflight) {
+      preflightMode = config.preflight.login.mode;
+      const runPreflightFn = deps.runPreflightFn ?? runPreflight;
+      try {
+        const preflightResult = await runPreflightFn(config.preflight, {
+          device: options.device,
+          platform: options.platform,
+          ...deps.preflightDeps,
+        });
+        preflightStatus = "passed";
+        preflightMode = preflightResult.mode ?? preflightMode;
+        preflightEnv = preflightResult.env;
+        if (preflightResult.token) {
+          secretsToRedact.push(preflightResult.token);
+        }
+        secretsToRedact.push(...Object.values(preflightEnv));
+      } catch (err) {
+        preflightStatus = "failed";
+        preflightError = redactSecrets(getErrorMessage(err), secretsToRedact);
+        throw err;
+      }
+    }
+
+    // 2. Start Hoverfly in Spy mode (unless explicitly disabled) and load simulation if configured.
+    let hoverfly:
+      | Pick<HoverflyController, "start" | "stop" | "loadSimulationFile" | "proxyPort">
+      | undefined;
+    let proxyConfigured = false;
+    let cleanedUp = false;
+
+    const cleanup = async (): Promise<void> => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (proxyConfigured) {
+        const clearProxyFn = deps.clearAndroidProxyFn ?? clearAndroidProxy;
+        try {
+          await clearProxyFn({ device: options.device });
+        } catch {
+          // Best-effort cleanup so Hoverfly still stops.
+        }
+      }
+      if (hoverfly) {
+        await hoverfly.stop();
+      }
+    };
+
+    const onSignal = (signal: NodeJS.Signals): void => {
+      void cleanup().finally(() => {
+        process.exitCode = signal === "SIGINT" ? 130 : 143;
       });
-      await hoverfly.start();
-    }
+    };
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
 
-    const simulationPath =
-      options.simulationPath ?? config.hoverfly?.simulationPath;
-    if (hoverfly && simulationPath) {
-      await hoverfly.loadSimulationFile(simulationPath);
-    }
-
-    if (hoverfly && manageAndroidProxy) {
-      const setProxyFn = deps.setAndroidProxyFn ?? setAndroidProxy;
-      await setProxyFn({ port: hoverfly.proxyPort, device: options.device });
-      proxyConfigured = true;
-    }
-
-    const runMaestroFn = deps.runMaestroFn ?? runMaestroFlow;
-    const result = await runMaestroFn(flowPath, {
-      env: Object.keys(preflightEnv).length > 0 ? preflightEnv : undefined,
-      device: options.device,
-      junitOutput: options.junitOutput,
-      debugOutput: options.debugOutput,
-      includeTags: options.includeTags,
-      excludeTags: options.excludeTags,
-    });
-
-    if (!options.quiet) {
-      if (result.stdout) {
-        process.stdout.write(redactSecrets(result.stdout, secretsToRedact));
+    try {
+      if (hoverflyEnabled) {
+        const createHoverfly =
+          deps.createHoverfly ?? ((opts: HoverflyOptions) => new HoverflyController(opts));
+        hoverfly = createHoverfly({
+          proxyPort: config.hoverfly?.proxyPort,
+          adminPort: config.hoverfly?.adminPort,
+        });
+        await hoverfly.start();
       }
-      if (result.stderr) {
-        process.stderr.write(redactSecrets(result.stderr, secretsToRedact));
+
+      if (hoverfly && simulationPath) {
+        await hoverfly.loadSimulationFile(simulationPath);
       }
-      console.log(result.passed ? "PASS" : "FAIL");
+
+      if (hoverfly && manageAndroidProxy) {
+        const setProxyFn = deps.setAndroidProxyFn ?? setAndroidProxy;
+        await setProxyFn({ port: hoverfly.proxyPort, device: options.device });
+        proxyConfigured = true;
+      }
+
+      const runMaestroFn = deps.runMaestroFn ?? runMaestroFlow;
+      maestroResult = await runMaestroFn(flowPath, {
+        env: Object.keys(preflightEnv).length > 0 ? preflightEnv : undefined,
+        device: options.device,
+        junitOutput: options.junitOutput,
+        debugOutput: options.debugOutput,
+        includeTags: options.includeTags,
+        excludeTags: options.excludeTags,
+      });
+
+      if (!maestroResult.passed && options.captureDeviceLogs) {
+        if (options.platform) {
+          const captureLogsFn = deps.captureDeviceLogsFn ?? captureDeviceLogs;
+          const deviceLogPath = resolveDeviceLogPath(options);
+          const activeSecrets = [
+            ...new Set(secretsToRedact.filter((s) => s.length > 0)),
+          ];
+          try {
+            const captureRes = await captureLogsFn({
+              platform: options.platform,
+              device: options.device,
+              outputPath: deviceLogPath,
+              ...(activeSecrets.length > 0
+                ? { secretsToRedact: activeSecrets }
+                : {}),
+            });
+            capturedDeviceLogPath = captureRes.outputPath;
+          } catch (err) {
+            warnings.push(
+              `Failed to capture ${options.platform} device logs: ${redactSecrets(getErrorMessage(err), activeSecrets)}`,
+            );
+          }
+        } else {
+          warnings.push(
+            "Skipped native device log capture: --platform android|ios is required for --capture-device-logs.",
+          );
+        }
+      }
+
+      if (!options.quiet) {
+        if (maestroResult.stdout) {
+          process.stdout.write(redactSecrets(maestroResult.stdout, secretsToRedact));
+        }
+        if (maestroResult.stderr) {
+          process.stderr.write(redactSecrets(maestroResult.stderr, secretsToRedact));
+        }
+        console.log(maestroResult.passed ? "PASS" : "FAIL");
+      }
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      await cleanup();
     }
-    return { passed: result.passed };
-  } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    await cleanup();
+  } catch (err) {
+    orchestrationError = err;
   }
+
+  // 3. Post-run reporting & async triage phase (runs AFTER deterministic run & Hoverfly cleanup).
+  const dedupedSecrets = [...new Set(secretsToRedact.filter((s) => s.length > 0))];
+  const passed = orchestrationError === undefined && maestroResult?.passed === true;
+
+  const existingJunitPath =
+    options.junitOutput && existsSync(options.junitOutput)
+      ? options.junitOutput
+      : undefined;
+  let junit: JunitTestSummary | undefined;
+  if (existingJunitPath) {
+    try {
+      junit = readJunitReport(existingJunitPath);
+    } catch (err) {
+      warnings.push(
+        `Failed to parse JUnit XML at "${existingJunitPath}": ${redactSecrets(getErrorMessage(err), dedupedSecrets)}`,
+      );
+    }
+  }
+
+  const existingDebugDir =
+    options.debugOutput && existsSync(options.debugOutput)
+      ? options.debugOutput
+      : undefined;
+  let screenshots: string[] = [];
+  let textLogs: string[] = [];
+  if (existingDebugDir) {
+    try {
+      const collected = collectDebugArtifacts(existingDebugDir);
+      screenshots = collected.images;
+      textLogs = collected.textFiles.map((f) => f.path);
+    } catch (err) {
+      warnings.push(
+        `Failed to collect debug artifacts from "${existingDebugDir}": ${redactSecrets(getErrorMessage(err), dedupedSecrets)}`,
+      );
+    }
+  }
+
+  let aiTriage: ExecutionReport["aiTriage"];
+  if (!passed && orchestrationError === undefined && options.triageOnFailure) {
+    try {
+      const provider = createConfiguredAiProvider(
+        {
+          provider: options.aiProvider,
+          model: options.aiModel,
+          apiKeyEnv: options.aiApiKeyEnv,
+          baseUrl: options.aiBaseUrl,
+          ...(hasExplicitEnv ? { env: envSource } : {}),
+        },
+        config,
+        deps.createProvider,
+      );
+      const triageFn = deps.triageFn ?? triageFailure;
+      const triageRes = await triageFn(
+        {
+          flowPath,
+          ...(existingDebugDir !== undefined ? { debugDir: existingDebugDir } : {}),
+          ...(existingJunitPath !== undefined ? { junitPath: existingJunitPath } : {}),
+          ...(dedupedSecrets.length > 0 ? { secretsToRedact: dedupedSecrets } : {}),
+        },
+        provider,
+      );
+      aiTriage = {
+        status: "completed",
+        provider: triageRes.provider,
+        model: triageRes.model,
+        report: triageRes.report,
+      };
+    } catch (err) {
+      const redactedErr = redactSecrets(getErrorMessage(err), dedupedSecrets);
+      aiTriage = {
+        status: "failed",
+        error: redactedErr,
+      };
+      warnings.push(`Post-failure AI triage failed: ${redactedErr}`);
+    }
+  }
+
+  let maestroReport: ExecutionReport["maestro"];
+  if (maestroResult) {
+    const stdoutExcerpt = createTailExcerpt(maestroResult.stdout);
+    const stderrExcerpt = createTailExcerpt(maestroResult.stderr);
+    maestroReport = {
+      exitCode: maestroResult.exitCode,
+      ...(stdoutExcerpt !== undefined ? { stdoutExcerpt } : {}),
+      ...(stderrExcerpt !== undefined ? { stderrExcerpt } : {}),
+    };
+  }
+
+  const rawReport: ExecutionReport = {
+    schemaVersion: "1.0",
+    generatedAt: new Date().toISOString(),
+    status:
+      orchestrationError !== undefined ? "error" : passed ? "passed" : "failed",
+    durationMs: Math.max(0, Date.now() - startedAt),
+    flowPath,
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.device !== undefined ? { device: options.device } : {}),
+    preflight: {
+      status: preflightStatus,
+      ...(preflightMode !== undefined ? { mode: preflightMode } : {}),
+      ...(preflightError !== undefined ? { error: preflightError } : {}),
+    },
+    hoverfly: {
+      enabled: hoverflyEnabled,
+      ...(simulationPath !== undefined ? { simulationPath } : {}),
+      ...(hoverflyEnabled &&
+      (manageAndroidProxy ||
+        options.androidProxy !== undefined ||
+        config.hoverfly?.androidProxy !== undefined)
+        ? { androidProxy: manageAndroidProxy }
+        : {}),
+    },
+    ...(maestroReport !== undefined ? { maestro: maestroReport } : {}),
+    ...(junit !== undefined ? { junit } : {}),
+    artifacts: {
+      ...(existingJunitPath !== undefined ? { junitPath: existingJunitPath } : {}),
+      ...(existingDebugDir !== undefined ? { debugDir: existingDebugDir } : {}),
+      ...(capturedDeviceLogPath !== undefined
+        ? { deviceLogPath: capturedDeviceLogPath }
+        : {}),
+      screenshots,
+      textLogs,
+    },
+    ...(aiTriage !== undefined ? { aiTriage } : {}),
+    ...(orchestrationError !== undefined
+      ? {
+          error: redactSecrets(
+            getErrorMessage(orchestrationError),
+            dedupedSecrets,
+          ),
+        }
+      : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+
+  let finalReport: ExecutionReport | undefined;
+  if (options.reportPath || options.reportJsonPath || options.stepSummaryPath) {
+    try {
+      const written = writeExecutionReport(rawReport, {
+        reportPath: options.reportPath,
+        jsonReportPath: options.reportJsonPath,
+        stepSummaryPath: options.stepSummaryPath,
+        secretsToRedact: dedupedSecrets,
+      });
+      finalReport = written.report;
+    } catch (reportErr) {
+      if (orchestrationError === undefined) {
+        throw reportErr;
+      }
+      if (!options.quiet) {
+        const safeReportErr = redactSecrets(
+          getErrorMessage(reportErr),
+          dedupedSecrets,
+        );
+        process.stderr.write(
+          `Warning: failed to write execution report: ${safeReportErr}\n`,
+        );
+      }
+    }
+  } else {
+    finalReport = executionReportSchema.parse(
+      redactExecutionReport(rawReport, dedupedSecrets),
+    );
+  }
+
+  if (orchestrationError !== undefined) {
+    const msg = getErrorMessage(orchestrationError);
+    const redactedMsg = redactSecrets(msg, dedupedSecrets);
+    if (redactedMsg !== msg) {
+      throw new Error(redactedMsg);
+    }
+    throw orchestrationError;
+  }
+
+  return { passed, report: finalReport };
 }
 
 function splitTags(value: string | undefined): string[] | undefined {
@@ -419,9 +714,10 @@ export async function generateCommand(
   return result;
 }
 
-function collectConfiguredSecrets(
+export function collectConfiguredSecrets(
   config: Config,
   env: NodeJS.ProcessEnv = process.env,
+  extraEnvVarNames: Array<string | undefined> = [],
 ): string[] {
   const secretValues = new Set<string>();
   const envVarNames = new Set<string>();
@@ -432,6 +728,9 @@ function collectConfiguredSecrets(
       endpoint: config.preflight.login.endpoint,
       headers: config.preflight.login.headers,
       body: config.preflight.login.body,
+      ...(config.preflight.login.inject?.method === "deeplink"
+        ? { urlTemplate: config.preflight.login.inject.urlTemplate }
+        : {}),
     });
     for (const match of serialized.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
       if (match[1]) envVarNames.add(match[1]);
@@ -442,6 +741,12 @@ function collectConfiguredSecrets(
       for (const match of v.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
         if (match[1]) envVarNames.add(match[1]);
       }
+    }
+  }
+
+  for (const extra of extraEnvVarNames) {
+    if (extra && extra.trim().length > 0) {
+      envVarNames.add(extra.trim());
     }
   }
 
@@ -468,7 +773,12 @@ export async function triageCommand(
   const triageFn = deps.triageFn ?? triageFailure;
   const secretsToRedact = [
     ...new Set([
-      ...collectConfiguredSecrets(config, deps.env),
+      ...collectConfiguredSecrets(config, deps.env, [
+        options.apiKeyEnv,
+        config.ai?.apiKeyEnv,
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+      ]),
       ...(options.secretsToRedact ?? []),
     ]),
   ];
@@ -531,6 +841,15 @@ export function buildProgram(): Command {
     .option("--android-proxy", "Route Android emulator HTTP proxy through Hoverfly after preflight")
     .option("--no-hoverfly", "Skip starting Hoverfly proxy")
     .option("--no-preflight", "Skip preflight login step")
+    .option("--report <path>", "Write Markdown execution report (generated on pass, fail, and error)")
+    .option("--report-json <path>", "Write AI-consumable JSON execution report (generated on pass, fail, and error)")
+    .option("--triage-on-failure", "Run async post-failure AI triage after deterministic run and embed root cause in report")
+    .option("--capture-device-logs", "Capture native device logs (adb logcat / simctl log) on failure")
+    .option("--step-summary", "Append Markdown report to $GITHUB_STEP_SUMMARY when set")
+    .option("--ai-provider <provider>", "Override AI provider for --triage-on-failure (anthropic or openai)")
+    .option("--ai-model <model>", "Override LLM model for --triage-on-failure")
+    .option("--ai-api-key-env <envVar>", "Override API key env var for --triage-on-failure")
+    .option("--ai-base-url <url>", "Override LLM API base URL for --triage-on-failure")
     .description("Run a Maestro flow with preflight login and Hoverfly Spy mocking")
     .action(
       async (
@@ -547,6 +866,15 @@ export function buildProgram(): Command {
           androidProxy?: boolean;
           hoverfly: boolean;
           preflight: boolean;
+          report?: string;
+          reportJson?: string;
+          triageOnFailure?: boolean;
+          captureDeviceLogs?: boolean;
+          stepSummary?: boolean;
+          aiProvider?: string;
+          aiModel?: string;
+          aiApiKeyEnv?: string;
+          aiBaseUrl?: string;
         },
       ) => {
         if (opts.platform && opts.platform !== "android" && opts.platform !== "ios") {
@@ -554,6 +882,7 @@ export function buildProgram(): Command {
             `Invalid platform "${opts.platform}", expected "android" or "ios"`,
           );
         }
+        const aiProvider = parseAiProvider(opts.aiProvider);
         const { passed } = await run(flowPath, {
           configPath: opts.config,
           simulationPath: opts.simulation,
@@ -566,6 +895,17 @@ export function buildProgram(): Command {
           androidProxy: opts.androidProxy,
           skipHoverfly: !opts.hoverfly,
           skipPreflight: !opts.preflight,
+          reportPath: opts.report,
+          reportJsonPath: opts.reportJson,
+          triageOnFailure: opts.triageOnFailure,
+          captureDeviceLogs: opts.captureDeviceLogs,
+          stepSummaryPath: opts.stepSummary
+            ? process.env.GITHUB_STEP_SUMMARY || undefined
+            : undefined,
+          aiProvider,
+          aiModel: opts.aiModel,
+          aiApiKeyEnv: opts.aiApiKeyEnv,
+          aiBaseUrl: opts.aiBaseUrl,
         });
         process.exitCode = passed ? 0 : 1;
       },

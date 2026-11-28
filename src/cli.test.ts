@@ -1,15 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildProgram,
+  collectConfiguredSecrets,
   generateCommand,
   run,
   triageCommand,
 } from "./cli.js";
 import { writeConfig, type Config } from "./config.js";
+import { captureDeviceLogs } from "./device.js";
+import { executionReportSchema } from "./report.js";
 import type {
   AiProviderName,
   CreateProviderOptions,
@@ -626,4 +635,674 @@ test("triageCommand() automatically passes resolved preflight secrets to secrets
     assert.ok(capturedSecrets.includes("live-tok-999"));
     assert.ok(capturedSecrets.includes("extra-secret"));
   });
+});
+
+test("run() writes Markdown, JSON, and $GITHUB_STEP_SUMMARY reports on PASS with JUnit parsed and secrets redacted", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    const junitPath = join(dir, "reports", "junit.xml");
+    const reportPath = join(dir, "reports", "e2e-report.md");
+    const reportJsonPath = join(dir, "reports", "e2e-report.json");
+    const stepSummaryPath = join(dir, "step-summary.md");
+    writeFileSync(stepSummaryPath, "# Existing Step Summary\n", "utf-8");
+
+    const apiPassword = "PassSecret/+=42";
+    const sessionToken = "tok_live_secret_987";
+
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login",
+            body: { password: "${QA_PASS}" },
+            tokenPath: "data.token",
+            envVar: "AUTH_TOKEN",
+          },
+        },
+        ai: {
+          provider: "anthropic",
+          model: "claude-sonnet-4-20250514",
+        },
+      },
+      configPath,
+    );
+
+    let triageCalled = false;
+
+    const res = await run(
+      "flows/login.yaml",
+      {
+        configPath,
+        platform: "ios",
+        device: "iPhone-16",
+        junitOutput: junitPath,
+        reportPath,
+        reportJsonPath,
+        stepSummaryPath,
+        triageOnFailure: true,
+        quiet: true,
+      },
+      {
+        env: { QA_PASS: apiPassword },
+        preflightDeps: {
+          env: { QA_PASS: apiPassword },
+          fetchImpl: async () =>
+            new Response(JSON.stringify({ data: { token: sessionToken } }), {
+              status: 200,
+            }),
+        },
+        createHoverfly: () => ({
+          proxyPort: 8500,
+          start: async () => {},
+          loadSimulationFile: async () => {},
+          stop: async () => {},
+        }),
+        runMaestroFn: async () => {
+          mkdirSync(join(dir, "reports"), { recursive: true });
+          writeFileSync(
+            junitPath,
+            `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="LoginSuite" tests="1" failures="0" skipped="0" time="1.5">
+  <testcase name="login_ok" classname="com.app.Auth" time="1.5"/>
+</testsuite>`,
+            "utf-8",
+          );
+          return {
+            passed: true,
+            exitCode: 0,
+            stdout: `Authenticated with ${sessionToken} and ${apiPassword}\nPASS`,
+            stderr: "",
+          };
+        },
+        triageFn: async () => {
+          triageCalled = true;
+          throw new Error("Should not triage on passing run");
+        },
+      },
+    );
+
+    assert.equal(res.passed, true);
+    assert.equal(triageCalled, false);
+    assert.ok(res.report);
+    assert.equal(res.report.status, "passed");
+    assert.equal(res.report.preflight.status, "passed");
+    assert.equal(res.report.preflight.mode, "api");
+    assert.equal(res.report.junit?.passed, 1);
+    assert.equal(res.report.junit?.total, 1);
+    assert.equal(res.report.aiTriage, undefined);
+
+    const md = readFileSync(reportPath, "utf-8");
+    const jsonRaw = readFileSync(reportJsonPath, "utf-8");
+    const summaryRaw = readFileSync(stepSummaryPath, "utf-8");
+
+    assert.match(md, /## Mobile E2E Execution Report — PASS/);
+    assert.match(md, /\| JUnit \| 1 passed, 0 failed, 0 skipped/);
+    assert.match(summaryRaw, /# Existing Step Summary/);
+    assert.match(summaryRaw, /## Mobile E2E Execution Report — PASS/);
+
+    const parsedJson = executionReportSchema.parse(JSON.parse(jsonRaw));
+    assert.equal(parsedJson.status, "passed");
+    assert.equal(parsedJson.maestro?.stdoutExcerpt?.includes(sessionToken), false);
+    assert.equal(parsedJson.maestro?.stdoutExcerpt?.includes(apiPassword), false);
+    assert.ok(parsedJson.maestro?.stdoutExcerpt?.includes("[REDACTED]"));
+    assert.equal(md.includes(sessionToken), false);
+    assert.equal(md.includes(apiPassword), false);
+    assert.equal(jsonRaw.includes(sessionToken), false);
+    assert.equal(jsonRaw.includes(apiPassword), false);
+  });
+});
+
+test("run() on FAIL enforces timeline (preflight -> hoverfly:start -> maestro:fail -> device:logs -> hoverfly:stop -> ai:triage) and embeds redacted root cause", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    const debugOutput = join(dir, "reports", "android-debug");
+    const junitPath = join(dir, "reports", "junit.xml");
+    const reportPath = join(dir, "reports", "android-e2e-report.md");
+    const reportJsonPath = join(dir, "reports", "android-e2e-report.json");
+
+    const apiSecret = "SuperSecretPwd!";
+    const liveToken = "BearerLiveTokenXYZ";
+
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login",
+            body: { password: "${QA_PASS}" },
+            tokenPath: "token",
+            envVar: "AUTH_TOKEN",
+          },
+        },
+        hoverfly: {
+          proxyPort: 8500,
+          androidProxy: true,
+        },
+        ai: {
+          provider: "openai",
+          model: "gpt-4o",
+        },
+      },
+      configPath,
+    );
+
+    const timeline: string[] = [];
+    let capturedTriageOpts: TriageOptions | undefined;
+    let capturedProviderOpts: CreateProviderOptions | undefined;
+
+    const res = await run(
+      "flows/checkout.yaml",
+      {
+        configPath,
+        platform: "android",
+        device: "emulator-5554",
+        junitOutput: junitPath,
+        debugOutput,
+        reportPath,
+        reportJsonPath,
+        captureDeviceLogs: true,
+        triageOnFailure: true,
+        aiProvider: "anthropic",
+        aiModel: "claude-sonnet-4-20250514",
+        quiet: true,
+      },
+      {
+        env: { QA_PASS: apiSecret },
+        runPreflightFn: async () => {
+          timeline.push("preflight");
+          return {
+            mode: "api",
+            token: liveToken,
+            env: { AUTH_TOKEN: liveToken },
+          };
+        },
+        createHoverfly: () => ({
+          proxyPort: 8500,
+          start: async () => {
+            timeline.push("hoverfly:start");
+          },
+          loadSimulationFile: async () => {},
+          stop: async () => {
+            timeline.push("hoverfly:stop");
+          },
+        }),
+        setAndroidProxyFn: async () => {
+          timeline.push("proxy:set");
+        },
+        clearAndroidProxyFn: async () => {
+          timeline.push("proxy:clear");
+        },
+        runMaestroFn: async () => {
+          timeline.push("maestro:fail");
+          mkdirSync(debugOutput, { recursive: true });
+          writeFileSync(join(debugOutput, "after.png"), "png-bytes", "utf-8");
+          mkdirSync(join(dir, "reports"), { recursive: true });
+          writeFileSync(
+            junitPath,
+            `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="CheckoutSuite" tests="1" failures="1" time="2.4">
+  <testcase name="tap_pay" classname="com.app.CheckoutTest" time="2.4">
+    <failure message="Element missing: pay_btn" type="AssertionError">at CheckoutFlow.yaml:14
+  token=${liveToken}</failure>
+  </testcase>
+</testsuite>`,
+            "utf-8",
+          );
+          return {
+            passed: false,
+            exitCode: 1,
+            stdout: `Running checkout with ${apiSecret}`,
+            stderr: `Element pay_btn not found for ${liveToken}`,
+          };
+        },
+        captureDeviceLogsFn: async ({ platform, device, outputPath }) => {
+          timeline.push("device:logs");
+          assert.equal(platform, "android");
+          assert.equal(device, "emulator-5554");
+          mkdirSync(debugOutput, { recursive: true });
+          writeFileSync(outputPath, "E/AndroidRuntime: NullPointerException\n", "utf-8");
+          return {
+            platform,
+            outputPath,
+            lineCount: 1,
+            byteLength: 40,
+            truncated: false,
+          };
+        },
+        createProvider: (opts) => {
+          capturedProviderOpts = opts;
+          return createStubProvider(opts?.provider ?? "anthropic", opts?.model);
+        },
+        triageFn: async (opts) => {
+          timeline.push("ai:triage");
+          capturedTriageOpts = opts;
+          return {
+            report: {
+              classification: "broken_selector",
+              confidence: "high",
+              summary: "Checkout pay button selector changed.",
+              rootCause: `Button testTag renamed from pay_btn to confirm_pay (saw ${liveToken}).`,
+              failedStep: "tapOn: pay_btn",
+              selectorFix: {
+                oldSelector: "pay_btn",
+                suggestedSelector: "confirm_pay",
+                reason: "Updated Compose testTag in UI hierarchy.",
+                patchedFlowYaml: "appId: com.app\n---\n- tapOn: confirm_pay\n",
+              },
+              recommendedActions: ["Update tapOn selector in PR for human review."],
+            },
+            markdown: "## AI Triage\n",
+            model: "claude-sonnet-4-20250514",
+            provider: "anthropic",
+            artifactsCollected: { images: [], textFiles: [] },
+          };
+        },
+      },
+    );
+
+    assert.equal(res.passed, false);
+    assert.deepEqual(timeline, [
+      "preflight",
+      "hoverfly:start",
+      "proxy:set",
+      "maestro:fail",
+      "device:logs",
+      "proxy:clear",
+      "hoverfly:stop",
+      "ai:triage",
+    ]);
+
+    assert.equal(capturedProviderOpts?.provider, "anthropic");
+    assert.equal(capturedProviderOpts?.model, "claude-sonnet-4-20250514");
+    assert.equal(capturedTriageOpts?.debugDir, debugOutput);
+    assert.equal(capturedTriageOpts?.junitPath, junitPath);
+    assert.ok(capturedTriageOpts?.secretsToRedact?.includes(apiSecret));
+    assert.ok(capturedTriageOpts?.secretsToRedact?.includes(liveToken));
+
+    const expectedDeviceLog = join(debugOutput, "device.log");
+    assert.equal(res.report?.artifacts.deviceLogPath, expectedDeviceLog);
+    assert.ok(res.report?.artifacts.textLogs.includes(expectedDeviceLog));
+    assert.ok(res.report?.artifacts.screenshots.includes(join(debugOutput, "after.png")));
+
+    const md = readFileSync(reportPath, "utf-8");
+    const jsonRaw = readFileSync(reportJsonPath, "utf-8");
+    const parsedJson = executionReportSchema.parse(JSON.parse(jsonRaw));
+
+    assert.equal(parsedJson.status, "failed");
+    assert.equal(parsedJson.aiTriage?.status, "completed");
+    assert.match(
+      parsedJson.aiTriage?.report?.rootCause ?? "",
+      /Button testTag renamed from pay_btn to confirm_pay/,
+    );
+    assert.match(
+      parsedJson.junit?.cases[0]?.stacktrace ?? "",
+      /at CheckoutFlow\.yaml:14/,
+    );
+
+    assert.match(md, /## Mobile E2E Execution Report — FAIL/);
+    assert.match(md, /### Failures & Stacktraces/);
+    assert.match(md, /at CheckoutFlow\.yaml:14/);
+    assert.match(md, /### AI Root-Cause Analysis & Learning/);
+    assert.match(md, /Button testTag renamed from pay_btn to confirm_pay/);
+    assert.match(md, /confirm_pay/);
+
+    assert.equal(md.includes(apiSecret), false);
+    assert.equal(md.includes(liveToken), false);
+    assert.equal(jsonRaw.includes(apiSecret), false);
+    assert.equal(jsonRaw.includes(liveToken), false);
+  });
+});
+
+test("run() handles AI triage failure gracefully without masking Maestro failure", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    const reportPath = join(dir, "report.md");
+    const reportJsonPath = join(dir, "report.json");
+    writeConfig({}, configPath);
+
+    const res = await run(
+      "flows/fail.yaml",
+      {
+        configPath,
+        reportPath,
+        reportJsonPath,
+        captureDeviceLogs: true,
+        triageOnFailure: true,
+        skipHoverfly: true,
+        skipPreflight: true,
+        quiet: true,
+      },
+      {
+        runMaestroFn: async () => ({
+          passed: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: "Assertion failed",
+        }),
+        createProvider: () => createStubProvider("anthropic", "claude-sonnet-4-20250514"),
+        triageFn: async () => {
+          throw new Error("LLM rate limit 429");
+        },
+      },
+    );
+
+    assert.equal(res.passed, false);
+    assert.equal(res.report?.status, "failed");
+    assert.equal(res.report?.aiTriage?.status, "failed");
+    assert.equal(res.report?.aiTriage?.error, "LLM rate limit 429");
+    assert.ok(
+      res.report?.warnings?.some((w) => w.includes("LLM rate limit 429")),
+    );
+    assert.ok(
+      res.report?.warnings?.some((w) =>
+        w.includes("--platform android|ios is required for --capture-device-logs"),
+      ),
+    );
+
+    const md = readFileSync(reportPath, "utf-8");
+    const jsonRaw = readFileSync(reportJsonPath, "utf-8");
+    assert.match(md, /AI triage did not complete: LLM rate limit 429/);
+    assert.equal(executionReportSchema.parse(JSON.parse(jsonRaw)).aiTriage?.status, "failed");
+  });
+});
+
+test("run() writes an error execution report when preflight throws before rethrowing", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    const reportPath = join(dir, "error-report.md");
+    const reportJsonPath = join(dir, "error-report.json");
+    const secretPass = "PreflightSecret99";
+
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login",
+            body: { password: "${QA_PASS}" },
+            tokenPath: "token",
+          },
+        },
+      },
+      configPath,
+    );
+
+    let hoverflyStarted = false;
+
+    await assert.rejects(
+      () =>
+        run(
+          "flows/checkout.yaml",
+          {
+            configPath,
+            platform: "android",
+            reportPath,
+            reportJsonPath,
+            quiet: true,
+          },
+          {
+            env: { QA_PASS: secretPass },
+            runPreflightFn: async () => {
+              throw new Error(`Invalid credentials using ${secretPass}`);
+            },
+            createHoverfly: () => ({
+              proxyPort: 8500,
+              start: async () => {
+                hoverflyStarted = true;
+              },
+              loadSimulationFile: async () => {},
+              stop: async () => {},
+            }),
+          },
+        ),
+      /Invalid credentials/,
+    );
+
+    assert.equal(hoverflyStarted, false);
+
+    const md = readFileSync(reportPath, "utf-8");
+    const jsonRaw = readFileSync(reportJsonPath, "utf-8");
+    const parsed = executionReportSchema.parse(JSON.parse(jsonRaw));
+
+    assert.equal(parsed.status, "error");
+    assert.equal(parsed.preflight.status, "failed");
+    assert.equal(parsed.preflight.mode, "api");
+    assert.ok(parsed.preflight.error?.includes("[REDACTED]"));
+    assert.ok(parsed.error?.includes("[REDACTED]"));
+    assert.equal(md.includes(secretPass), false);
+    assert.equal(jsonRaw.includes(secretPass), false);
+    assert.match(md, /## Mobile E2E Execution Report — ERROR/);
+  });
+});
+
+test("run() passes merged secrets into captureDeviceLogs and redacts rethrown orchestrationError messages", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    const debugOutput = join(dir, "debug");
+    const reportJsonPath = join(dir, "report.json");
+    const apiPass = "MergePassSecret1!";
+    const preflightOnlySecret = "PreflightEnvSecret2!";
+    const aiKey = "sk-ant-secret-ai-key-99";
+    const liveToken = "live_jwt_secret_token";
+
+    writeConfig(
+      {
+        preflight: {
+          login: {
+            mode: "api",
+            endpoint: "https://${API_HOST}/login",
+            body: { password: "${QA_PASS}" },
+            tokenPath: "token",
+            envVar: "AUTH_TOKEN",
+            inject: {
+              method: "deeplink",
+              platform: "android",
+              urlTemplate: "myapp://auth?code=${DEEPLINK_CODE}&token=${token}",
+            },
+          },
+        },
+        ai: {
+          provider: "anthropic",
+          apiKeyEnv: "CUSTOM_AI_KEY",
+        },
+      },
+      configPath,
+    );
+
+    // Part 1: Verify device.log redacts liveToken, deeplink placeholder secret, and AI key.
+    const res = await run(
+      "flows/fail.yaml",
+      {
+        configPath,
+        platform: "android",
+        device: "emulator-5554",
+        debugOutput,
+        reportJsonPath,
+        captureDeviceLogs: true,
+        skipHoverfly: true,
+        quiet: true,
+      },
+      {
+        env: { QA_PASS: apiPass, CUSTOM_AI_KEY: aiKey },
+        preflightDeps: {
+          env: {
+            API_HOST: "auth.internal",
+            QA_PASS: "stale-pass",
+            DEEPLINK_CODE: preflightOnlySecret,
+          },
+        },
+        runPreflightFn: async () => ({
+          mode: "api",
+          token: liveToken,
+          env: { AUTH_TOKEN: liveToken },
+        }),
+        runMaestroFn: async () => ({
+          passed: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: "failed",
+        }),
+        captureDeviceLogsFn: (opts) =>
+          captureDeviceLogs({
+            ...opts,
+            exec: async () => ({
+              exitCode: 0,
+              stdout: `logcat token=${liveToken} dl=${preflightOnlySecret} pass=${apiPass} ai=${aiKey}\n`,
+              stderr: "",
+            }),
+          }),
+      },
+    );
+
+    const deviceLogPath = join(debugOutput, "device.log");
+    assert.equal(res.report?.artifacts.deviceLogPath, deviceLogPath);
+    const writtenLog = readFileSync(deviceLogPath, "utf-8");
+    assert.equal(writtenLog.includes(liveToken), false);
+    assert.equal(writtenLog.includes(preflightOnlySecret), false);
+    assert.equal(writtenLog.includes(apiPass), false);
+    assert.equal(writtenLog.includes(aiKey), false);
+    assert.equal(
+      writtenLog,
+      "logcat token=[REDACTED] dl=[REDACTED] pass=[REDACTED] ai=[REDACTED]\n",
+    );
+
+    // Part 2: Verify rethrown orchestrationError redacts secrets from error.message.
+    await assert.rejects(
+      () =>
+        run(
+          "flows/boom.yaml",
+          {
+            configPath,
+            skipHoverfly: true,
+            quiet: true,
+          },
+          {
+            env: { QA_PASS: apiPass, CUSTOM_AI_KEY: aiKey },
+            preflightDeps: {
+              env: { DEEPLINK_CODE: preflightOnlySecret },
+            },
+            runPreflightFn: async () => {
+              throw new Error(
+                `Preflight boom pass=${apiPass} dl=${preflightOnlySecret} ai=${aiKey}`,
+              );
+            },
+          },
+        ),
+      (err: Error) => {
+        assert.equal(err.message.includes(apiPass), false);
+        assert.equal(err.message.includes(preflightOnlySecret), false);
+        assert.equal(err.message.includes(aiKey), false);
+        assert.equal(
+          err.message,
+          "Preflight boom pass=[REDACTED] dl=[REDACTED] ai=[REDACTED]",
+        );
+        return true;
+      },
+    );
+  });
+});
+
+test("run() does not mask orchestrationError when writeExecutionReport fails", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig({}, configPath);
+
+    // Regular file used as parent directory forces mkdirSync/writeFileSync to fail cleanly across OSes.
+    const blockerFile = join(dir, "not-a-directory");
+    writeFileSync(blockerFile, "blocker", "utf-8");
+    const invalidReportPath = join(blockerFile, "report.md");
+
+    await assert.rejects(
+      () =>
+        run(
+          "flows/crash.yaml",
+          {
+            configPath,
+            reportPath: invalidReportPath,
+            skipHoverfly: true,
+            skipPreflight: true,
+            quiet: true,
+          },
+          {
+            runMaestroFn: async () => {
+              throw new Error("Original orchestration failure");
+            },
+          },
+        ),
+      /Original orchestration failure/,
+    );
+  });
+});
+
+test("run() writes an error execution report when --config points to a missing file", async () => {
+  await withTempDir(async (dir) => {
+    const missingConfig = join(dir, "does-not-exist.json");
+    const reportPath = join(dir, "error-report.md");
+    const reportJsonPath = join(dir, "error-report.json");
+
+    await assert.rejects(
+      () =>
+        run("flows/smoke.yaml", {
+          configPath: missingConfig,
+          reportPath,
+          reportJsonPath,
+          quiet: true,
+        }),
+      /Failed to read config file/,
+    );
+
+    const md = readFileSync(reportPath, "utf-8");
+    const parsed = executionReportSchema.parse(
+      JSON.parse(readFileSync(reportJsonPath, "utf-8")),
+    );
+    assert.equal(parsed.status, "error");
+    assert.match(parsed.error ?? "", /Failed to read config file/);
+    assert.match(md, /## Mobile E2E Execution Report — ERROR/);
+    assert.match(md, /Failed to read config file/);
+  });
+});
+
+test("collectConfiguredSecrets redacts inject.urlTemplate placeholders and AI API keys", () => {
+  const config: Config = {
+    preflight: {
+      login: {
+        mode: "api",
+        endpoint: "https://auth.example.com/login",
+        tokenPath: "token",
+        envVar: "AUTH_TOKEN",
+        inject: {
+          method: "deeplink",
+          platform: "ios",
+          urlTemplate: "${APP_SCHEME}://cb?key=${DEEPLINK_KEY}&token=${token}",
+        },
+      },
+    },
+    ai: {
+      provider: "anthropic",
+      apiKeyEnv: "TEAM_ANTHROPIC_KEY",
+    },
+  };
+
+  const secrets = collectConfiguredSecrets(
+    config,
+    {
+      AUTH_TOKEN: "tok-1",
+      APP_SCHEME: "mysecretapp",
+      DEEPLINK_KEY: "dl-secret-2",
+      TEAM_ANTHROPIC_KEY: "sk-team-3",
+      ANTHROPIC_API_KEY: "sk-anth-4",
+      OPENAI_API_KEY: "sk-openai-5",
+      CLI_OVERRIDE_KEY: "sk-cli-6",
+    },
+    ["CLI_OVERRIDE_KEY", config.ai?.apiKeyEnv, "ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
+  );
+
+  assert.ok(secrets.includes("tok-1"));
+  assert.ok(secrets.includes("mysecretapp"));
+  assert.ok(secrets.includes("dl-secret-2"));
+  assert.ok(secrets.includes("sk-team-3"));
+  assert.ok(secrets.includes("sk-anth-4"));
+  assert.ok(secrets.includes("sk-openai-5"));
+  assert.ok(secrets.includes("sk-cli-6"));
 });

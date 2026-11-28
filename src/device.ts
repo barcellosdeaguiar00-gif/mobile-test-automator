@@ -1,7 +1,15 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { redactSecrets } from "./preflight.js";
 
 export type Platform = "android" | "ios";
 
@@ -39,10 +47,27 @@ async function execOrThrow(
   binary: string,
   args: string[],
   context: string,
+  secretsToRedact?: string[],
 ): Promise<CommandResult> {
-  const result = await exec(binary, args);
+  let result: CommandResult;
+  try {
+    result = await exec(binary, args);
+  } catch (err) {
+    if (secretsToRedact && secretsToRedact.length > 0) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const redacted = redactSecrets(msg, secretsToRedact);
+      if (redacted !== msg) {
+        throw new Error(redacted);
+      }
+    }
+    throw err;
+  }
   if (result.exitCode !== 0) {
-    const detail = result.stderr.trim() || result.stdout.trim();
+    const rawDetail = result.stderr.trim() || result.stdout.trim();
+    const detail =
+      secretsToRedact && secretsToRedact.length > 0
+        ? redactSecrets(rawDetail, secretsToRedact)
+        : rawDetail;
     throw new Error(
       `${context} failed (${binary} exited with code ${result.exitCode})${detail ? `: ${detail}` : ""}`,
     );
@@ -237,4 +262,147 @@ export async function clearAndroidProxy(options: {
     ],
     "Clear Android HTTP proxy",
   );
+}
+
+const DEFAULT_LOG_MAX_LINES = 400;
+const DEFAULT_LOG_MAX_BYTES = 131_072; // 128 KiB
+
+export interface CaptureDeviceLogsOptions {
+  platform: Platform;
+  outputPath: string;
+  device?: string;
+  maxLines?: number;
+  maxBytes?: number;
+  secretsToRedact?: string[];
+  exec?: CommandExecutor;
+}
+
+export interface CaptureDeviceLogsResult {
+  platform: Platform;
+  outputPath: string;
+  lineCount: number;
+  byteLength: number;
+  truncated: boolean;
+}
+
+function validatePositiveInteger(
+  value: number | undefined,
+  fallback: number,
+  name: string,
+): number {
+  const resolved = value ?? fallback;
+  if (
+    typeof resolved !== "number" ||
+    !Number.isFinite(resolved) ||
+    !Number.isInteger(resolved) ||
+    resolved <= 0
+  ) {
+    throw new Error(
+      `Invalid ${name} (${String(value)}): must be a finite positive integer`,
+    );
+  }
+  return resolved;
+}
+
+function sliceTailUtf8(
+  content: string,
+  maxBytes: number,
+): { content: string; truncated: boolean } {
+  const rawBuffer = Buffer.from(content, "utf-8");
+  if (rawBuffer.length <= maxBytes) {
+    return { content, truncated: false };
+  }
+
+  let start = rawBuffer.length - maxBytes;
+  // Advance past UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte character.
+  while (start < rawBuffer.length && (rawBuffer[start]! & 0xc0) === 0x80) {
+    start += 1;
+  }
+
+  const tail = rawBuffer.subarray(start).toString("utf-8");
+  return {
+    content: `...[truncated to last ${maxBytes} bytes]\n${tail}`,
+    truncated: true,
+  };
+}
+
+function countLines(content: string): number {
+  if (content.length === 0) {
+    return 0;
+  }
+  return content.replace(/\r?\n$/, "").split(/\r?\n/).length;
+}
+
+/**
+ * Captures recent native device/simulator logs (Android logcat or iOS simctl log show),
+ * truncates to the tail when exceeding maxBytes without splitting multi-byte UTF-8 sequences,
+ * and writes the result to disk for post-failure diagnostics.
+ */
+export async function captureDeviceLogs(
+  options: CaptureDeviceLogsOptions,
+): Promise<CaptureDeviceLogsResult> {
+  if (!options.outputPath || !options.outputPath.trim()) {
+    throw new Error("Invalid outputPath: must be a non-empty file path");
+  }
+
+  const maxLines = validatePositiveInteger(
+    options.maxLines,
+    DEFAULT_LOG_MAX_LINES,
+    "maxLines",
+  );
+  const maxBytes = validatePositiveInteger(
+    options.maxBytes,
+    DEFAULT_LOG_MAX_BYTES,
+    "maxBytes",
+  );
+  const exec = options.exec ?? defaultExec;
+  const secrets = options.secretsToRedact?.filter((s) => s.length > 0);
+
+  const result =
+    options.platform === "android"
+      ? await execOrThrow(
+          exec,
+          "adb",
+          [...adbDeviceArgs(options.device), "logcat", "-d", "-t", String(maxLines)],
+          "Android device logcat capture",
+          secrets,
+        )
+      : await execOrThrow(
+          exec,
+          "xcrun",
+          [
+            "simctl",
+            "spawn",
+            options.device ?? "booted",
+            "log",
+            "show",
+            "--last",
+            "2m",
+            "--style",
+            "compact",
+          ],
+          "iOS simulator log capture",
+          secrets,
+        );
+
+  const redactedStdout =
+    secrets && secrets.length > 0
+      ? redactSecrets(result.stdout, secrets)
+      : result.stdout;
+
+  const { content: finalContent, truncated } = sliceTailUtf8(
+    redactedStdout,
+    maxBytes,
+  );
+
+  mkdirSync(dirname(options.outputPath), { recursive: true });
+  writeFileSync(options.outputPath, finalContent, "utf-8");
+
+  return {
+    platform: options.platform,
+    outputPath: options.outputPath,
+    lineCount: countLines(finalContent),
+    byteLength: Buffer.byteLength(finalContent, "utf-8"),
+    truncated,
+  };
 }

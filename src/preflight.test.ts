@@ -4,6 +4,7 @@ import {
   extractJsonPath,
   interpolateString,
   interpolateValue,
+  redactSecrets,
   runPreflight,
 } from "./preflight.js";
 import type { OpenDeepLinkOptions } from "./device.js";
@@ -206,6 +207,64 @@ test("runPreflight api mode throws on HTTP error status without leaking query pa
     (err: Error) => {
       assert.match(err.message, /Preflight API login failed.*401 Unauthorized.*invalid credentials/);
       assert.doesNotMatch(err.message, /secret_key_99/);
+      return true;
+    },
+  );
+});
+
+test("redactSecrets sorts unique secrets by descending length so shorter substrings do not partially redact longer ones", () => {
+  const input =
+    "raw=tok_longer_secret_xyz shorter=tok encoded=a%2Bb%2Fc partial=a+b";
+  const redacted = redactSecrets(input, [
+    "tok",
+    "tok_longer_secret_xyz",
+    "a+b",
+    "a+b/c",
+    "",
+    "tok",
+  ]);
+  assert.equal(
+    redacted,
+    "raw=[REDACTED] shorter=[REDACTED] encoded=[REDACTED] partial=[REDACTED]",
+  );
+  assert.doesNotMatch(redacted, /_longer_secret_xyz/);
+  assert.doesNotMatch(redacted, /%2Fc/);
+});
+
+test("runPreflight api mode redacts interpolated endpoint, header, and body secrets from non-2xx response snippet", async () => {
+  const fakeFetch: typeof fetch = async () =>
+    new Response(
+      "rejected endpoint=url-secret-123 header=hdr-secret-999 body=pwd+secret/1",
+      { status: 403, statusText: "Forbidden" },
+    );
+
+  await assert.rejects(
+    () =>
+      runPreflight(
+        {
+          login: {
+            mode: "api",
+            endpoint: "https://auth.example.com/login?api_key=${URL_SECRET}",
+            headers: { "X-Api-Key": "${HEADER_SECRET}" },
+            body: { password: "${BODY_PASS}" },
+            tokenPath: "token",
+          },
+        },
+        {
+          fetchImpl: fakeFetch,
+          env: {
+            URL_SECRET: "url-secret-123",
+            HEADER_SECRET: "hdr-secret-999",
+            BODY_PASS: "pwd+secret/1",
+          },
+        },
+      ),
+    (err: Error) => {
+      assert.match(err.message, /Preflight API login failed.*403 Forbidden/);
+      assert.doesNotMatch(err.message, /url-secret-123/);
+      assert.doesNotMatch(err.message, /hdr-secret-999/);
+      assert.doesNotMatch(err.message, /pwd\+secret\/1/);
+      assert.match(err.message, /\[REDACTED\]/);
       return true;
     },
   );

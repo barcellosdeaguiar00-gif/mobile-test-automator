@@ -30,17 +30,26 @@ export interface PreflightDependencies {
   openLink?: (options: OpenDeepLinkOptions) => Promise<void>;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function redactSecrets(text: string, secrets: string[]): string {
-  let out = text;
+  const candidates = new Set<string>();
   for (const secret of secrets) {
     if (!secret) continue;
-    out = out.replaceAll(secret, "[REDACTED]");
+    candidates.add(secret);
     const encoded = encodeURIComponent(secret);
-    if (encoded !== secret) {
-      out = out.replaceAll(encoded, "[REDACTED]");
+    if (encoded) {
+      candidates.add(encoded);
     }
   }
-  return out;
+  if (candidates.size === 0) {
+    return text;
+  }
+  const sorted = [...candidates].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(sorted.map(escapeRegExp).join("|"), "g");
+  return text.replace(pattern, () => "[REDACTED]");
 }
 
 function sanitizeUrlForLog(rawUrl: string): string {
@@ -59,6 +68,7 @@ function sanitizeUrlForLog(rawUrl: string): string {
 export function interpolateString(
   input: string,
   env: NodeJS.ProcessEnv = process.env,
+  collectedSecrets?: Set<string>,
 ): string {
   return input.replace(ENV_PLACEHOLDER, (_match, name: string) => {
     const val = env[name];
@@ -67,6 +77,9 @@ export function interpolateString(
         `Missing required environment variable "${name}" referenced in preflight config`,
       );
     }
+    if (collectedSecrets && val.length > 0) {
+      collectedSecrets.add(val);
+    }
     return val;
   });
 }
@@ -74,17 +87,18 @@ export function interpolateString(
 export function interpolateValue(
   value: unknown,
   env: NodeJS.ProcessEnv = process.env,
+  collectedSecrets?: Set<string>,
 ): unknown {
   if (typeof value === "string") {
-    return interpolateString(value, env);
+    return interpolateString(value, env, collectedSecrets);
   }
   if (Array.isArray(value)) {
-    return value.map((item) => interpolateValue(item, env));
+    return value.map((item) => interpolateValue(item, env, collectedSecrets));
   }
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = interpolateValue(v, env);
+      out[k] = interpolateValue(v, env, collectedSecrets);
     }
     return out;
   }
@@ -157,19 +171,20 @@ export async function runPreflight(
 
   if (login.mode === "api") {
     const fetchImpl = deps.fetchImpl ?? fetch;
-    const endpoint = interpolateString(login.endpoint, envSource);
+    const interpolatedSecrets = new Set<string>();
+    const endpoint = interpolateString(login.endpoint, envSource, interpolatedSecrets);
     const method = login.method ?? "POST";
 
     const headers: Record<string, string> = {};
     if (login.headers) {
       for (const [k, v] of Object.entries(login.headers)) {
-        headers[k] = interpolateString(v, envSource);
+        headers[k] = interpolateString(v, envSource, interpolatedSecrets);
       }
     }
 
     let requestBody: string | undefined;
     if (login.body !== undefined && method !== "GET") {
-      const resolvedBody = interpolateValue(login.body, envSource);
+      const resolvedBody = interpolateValue(login.body, envSource, interpolatedSecrets);
       requestBody = JSON.stringify(resolvedBody);
       if (!hasHeaderCaseInsensitive(headers, "content-type")) {
         headers["Content-Type"] = "application/json";
@@ -184,7 +199,7 @@ export async function runPreflight(
 
     if (!res.ok) {
       const text = await res.text();
-      const snippet = text.slice(0, 300);
+      const snippet = redactSecrets(text, [...interpolatedSecrets]).slice(0, 300);
       throw new Error(
         `Preflight API login failed (${method} ${sanitizeUrlForLog(endpoint)}): ${res.status} ${res.statusText}${snippet ? ` - ${snippet}` : ""}`,
       );
@@ -194,8 +209,9 @@ export async function runPreflight(
     try {
       json = await res.json();
     } catch (err) {
+      const msg = redactSecrets((err as Error).message, [...interpolatedSecrets]);
       throw new Error(
-        `Preflight API login response from "${sanitizeUrlForLog(endpoint)}" is not valid JSON: ${(err as Error).message}`,
+        `Preflight API login response from "${sanitizeUrlForLog(endpoint)}" is not valid JSON: ${msg}`,
       );
     }
 
@@ -225,7 +241,7 @@ export async function runPreflight(
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(redactSecrets(msg, [token]));
+        throw new Error(redactSecrets(msg, [token, ...interpolatedSecrets]));
       }
     }
 

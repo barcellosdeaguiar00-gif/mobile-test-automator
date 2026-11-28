@@ -16,10 +16,11 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 |---|---|
 | `src/config.ts` / `src/config.test.ts` | Zod schema + `loadConfig`/`writeConfig` for `mobile-test-automator.config.json`. Keep optional fields `.optional()` (not `.default()`) so minimal configs round-trip cleanly. |
 | `src/preflight.ts` / `src/preflight.test.ts` | Pre-flight login engine (`api` direct fetch + `${ENV_VAR}` interpolation + JSON path extraction + `-e`/deeplink injection; `ui` one-time Maestro login). |
-| `src/device.ts` / `src/device.test.ts` | Native Android (`adb` + `openssl`) & iOS (`xcrun simctl`) helpers: `openDeepLink`, `trustCaCert`, `setAndroidProxy`, `clearAndroidProxy`. |
+| `src/device.ts` / `src/device.test.ts` | Native Android (`adb` + `openssl`) & iOS (`xcrun simctl`) helpers: `openDeepLink`, `trustCaCert`, `setAndroidProxy`, `clearAndroidProxy`, `captureDeviceLogs`. |
 | `src/maestro.ts` / `src/maestro.test.ts` | Maestro CLI wrapper (`buildMaestroArgs`, `runMaestroFlow`) supporting `-e`, `--device`, `--format junit --output`, `--debug-output`, tags. |
 | `src/hoverfly.ts` / `src/hoverfly.test.ts` | `HoverflyController` (Spy mode lifecycle, health polling, `setSimulation`, `loadSimulationFile`, `clearSimulation`). |
-| `src/cli.ts` / `src/cli.test.ts` | Commander CLI (`init login`, `run`, `generate`, `triage`, `device trust-cert\|proxy-set\|proxy-clear`) and core `run()` orchestrator. |
+| `src/report.ts` / `src/report.test.ts` | Execution report engine (`parseJunitXml`, `readJunitReport`, `redactExecutionReport`, `formatExecutionReportMarkdown`, `writeExecutionReport`) for Markdown/JSON/`$GITHUB_STEP_SUMMARY` reports. |
+| `src/cli.ts` / `src/cli.test.ts` | Commander CLI (`init login`, `run` with `--report`/`--report-json`/`--triage-on-failure`/`--capture-device-logs`/`--step-summary`, `generate`, `triage`, `device trust-cert\|proxy-set\|proxy-clear`) and core `run()` orchestrator. |
 | `src/ai/provider.ts` / `src/ai/provider.test.ts` | Zero-dependency multimodal LLM provider interface (`anthropic` + `openai` via Node 20 `fetch`), `normalizeBaseUrl`, bounded UTF-8 prefix reader, and `loadImageAsContentPart`. |
 | `src/ai/generate.ts` / `src/ai/generate.test.ts` | Offline Maestro YAML generator (`generateMaestroFlow`, `extractYamlBlock`, `validateMaestroFlowYaml`) with structural validation + repair loop. |
 | `src/ai/triage.ts` / `src/ai/triage.test.ts` | Async post-failure triage (`triageFailure`, `collectDebugArtifacts`, `formatTriageMarkdown`, `triageReportSchema`) — strictly read-only on test flows, outputs Markdown/JSON reports for human PR review. |
