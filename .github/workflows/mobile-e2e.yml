@@ -34,6 +34,11 @@ on:
         required: false
         default: "v1.10.2"
         type: string
+      android-apk-artifact:
+        description: "Optional GitHub Actions artifact name containing the Android APK (downloaded before emulator step)"
+        required: false
+        default: ""
+        type: string
       android-apk-path:
         description: "Path to the Android debug/QA APK to install on the emulator"
         required: false
@@ -43,6 +48,11 @@ on:
         description: "Android emulator API level"
         required: false
         default: "34"
+        type: string
+      ios-app-artifact:
+        description: "Optional GitHub Actions artifact name containing the iOS Simulator .app bundle (downloaded before simulator step)"
+        required: false
+        default: ""
         type: string
       ios-app-path:
         description: "Path to the iOS Simulator .app bundle"
@@ -111,6 +121,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download Android APK artifact
+        if: ${{ inputs.android-apk-artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.android-apk-artifact }}
+          path: .
 
       - uses: actions/setup-node@v4
         with:
@@ -227,6 +244,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download iOS .app artifact
+        if: ${{ inputs.ios-app-artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.ios-app-artifact }}
+          path: .
 
       - uses: actions/setup-node@v4
         with:

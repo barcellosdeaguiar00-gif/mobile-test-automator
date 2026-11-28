@@ -171,3 +171,24 @@ test("ai config with unsupported provider throws", () => {
     rmSync(path, { force: true });
   }
 });
+
+test("writeConfig creates missing parent directories cleanly", () => {
+  const baseDir = join(tmpdir(), `mta-nested-${randomUUID()}`);
+  const nestedPath = join(baseDir, "e2e", "nested", "mobile-test-automator.config.json");
+  const config: Config = {
+    preflight: {
+      login: {
+        mode: "api",
+        endpoint: "https://auth.example.com/login",
+        tokenPath: "data.token",
+      },
+    },
+  };
+  try {
+    writeConfig(config, nestedPath);
+    const loaded = loadConfig(nestedPath);
+    assert.deepEqual(loaded, config);
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});

@@ -27,7 +27,7 @@ Times **não clonam este repositório**. Integram como qualquer dependência de 
 2. Referenciam a GitHub Action publicada (`uses: ...`) no workflow do próprio repo — há um workflow reusável de exemplo com os jobs paralelos Android/iOS.
 3. Mantêm specs Maestro, config de `preflight: login` e simulações Hoverfly no próprio repo do app.
 
-Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiçãointegração).
+Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiçãointegração). Para o passo a passo completo de integração em um repositório adotante (local e GitHub Actions), veja o **[Guia de Adoção e Integração](docs/adoption-guide.md)**.
 
 ## Rodando localmente (Quickstart)
 
@@ -116,6 +116,7 @@ npx mobile-test-automator run examples/smoke-flow.yaml \
 
 ## Documentação
 
+- [`docs/adoption-guide.md`](docs/adoption-guide.md) — **guia completo e copiável de adoção e integração** (instalação local/npm, setup de config/flows/mocks/CA, GitHub Actions Camada 2 & 3, secrets, artefatos e checklist de validação).
 - [`examples/`](examples/) — exemplos prontos para uso local ([`mobile-test-automator.config.json`](examples/mobile-test-automator.config.json), [`hoverfly-simulation.json`](examples/hoverfly-simulation.json), [`smoke-flow.yaml`](examples/smoke-flow.yaml)).
 
 - [`AGENTS.md`](AGENTS.md) — índice rápido do repositório, invariantes arquiteturais e comandos (ponto de entrada para agentes de IA e contribuidores).

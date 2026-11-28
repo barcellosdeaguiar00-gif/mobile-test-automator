@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 const injectSchema = z.discriminatedUnion("method", [
   z.object({
@@ -98,5 +99,6 @@ export function writeConfig(config: Config, path = "mobile-test-automator.config
     throw new Error(`Invalid config: ${result.error.message}`);
   }
 
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify(result.data, null, 2));
 }

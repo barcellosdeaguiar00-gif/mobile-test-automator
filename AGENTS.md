@@ -30,6 +30,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
 | `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |
 | `docs/architecture.md` | Layer diagram & distribution model (adopters install CLI/Action, never clone this repo). |
+| `docs/adoption-guide.md` | Step-by-step adoption & integration guide for human engineers and AI agents (local setup, config, Hoverfly CA, Layer 2/3 GitHub Actions, secrets, artifacts, validation checklist). |
 | `docs/app-requirements.md` | Checklist for adopting apps (`testTag`/`accessibilityIdentifier`, CA cert trust, pre-flight channel, clean state). |
 | `docs/next-steps.md` | Living backlog of completed milestones and open TODOs — **always update when finishing a milestone**. |
 | `docs/research/*.md` | 6 live-verified research docs justifying every stack choice. |
