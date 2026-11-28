@@ -1,0 +1,30 @@
+{
+  "preflight": {
+    "login": {
+      "mode": "api",
+      "endpoint": "https://api.example.com/v1/auth/login",
+      "method": "POST",
+      "body": {
+        "email": "${QA_USER_EMAIL}",
+        "password": "${QA_USER_PASSWORD}"
+      },
+      "tokenPath": "data.accessToken",
+      "envVar": "PREFLIGHT_TOKEN",
+      "inject": {
+        "method": "deeplink",
+        "urlTemplate": "myapp://login?token=${token}"
+      }
+    }
+  },
+  "hoverfly": {
+    "enabled": true,
+    "proxyPort": 8500,
+    "adminPort": 8888,
+    "simulationPath": "./examples/hoverfly-simulation.json"
+  },
+  "ai": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-20250514",
+    "apiKeyEnv": "ANTHROPIC_API_KEY"
+  }
+}

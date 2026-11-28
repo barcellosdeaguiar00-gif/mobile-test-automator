@@ -29,7 +29,94 @@ Times **não clonam este repositório**. Integram como qualquer dependência de 
 
 Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiçãointegração).
 
+## Rodando localmente (Quickstart)
+
+### Pré-requisitos
+
+- **Node.js 20+**
+- **Maestro CLI** (`maestro`) instalado e no `PATH`
+- **Hoverfly** (`hoverfly`) no `PATH` — opcional se você rodar sem mocks usando `--no-hoverfly`
+- **Emulador Android** (`adb` conectado) **ou iOS Simulator** (`xcrun simctl` booted no macOS)
+
+### 1. Verificar o ambiente local (`doctor`)
+
+Valide binários, device/simulador ativo e (opcionalmente) configuração de IA antes da primeira rodada:
+
+```bash
+npx mobile-test-automator doctor --platform android
+# ou para iOS Simulator + validação de chave de IA:
+npx mobile-test-automator doctor --platform ios --ai
+```
+
+### 2. Configurar o pre-flight login
+
+Use o wizard interativo para gerar `mobile-test-automator.config.json` (modo `api` ou `ui`, sempre com sessão real do backend):
+
+```bash
+npx mobile-test-automator init login
+```
+
+Ou comece copiando os arquivos de exemplo prontos em [`examples/`](examples/):
+
+- [`examples/mobile-test-automator.config.json`](examples/mobile-test-automator.config.json) — config agnóstica de plataforma (sem `platform` fixo no `inject`, compatível com `--platform android|ios` em runtime)
+- [`examples/hoverfly-simulation.json`](examples/hoverfly-simulation.json) — simulação Hoverfly v5 de exemplo (`GET /api/v1/feature-flags` mockado; demais rotas seguem em passthrough no modo Spy)
+- [`examples/smoke-flow.yaml`](examples/smoke-flow.yaml) — flow Maestro determinístico com seletores `id:` e consumo de `${PREFLIGHT_TOKEN}` via `openLink`
+
+Exporte as credenciais de QA referenciadas no config antes de executar:
+
+```bash
+export QA_USER_EMAIL="qa@example.com"
+export QA_USER_PASSWORD="your-test-password"
+```
+
+### 3. Executar testes localmente com relatórios e logs nativos
+
+```bash
+npx mobile-test-automator run examples/smoke-flow.yaml \
+  -c examples/mobile-test-automator.config.json \
+  --platform android \
+  --android-proxy \
+  --junit reports/junit.xml \
+  --debug-output reports/debug \
+  --report reports/e2e-report.md \
+  --report-json reports/e2e-report.json \
+  --capture-device-logs
+```
+
+- `--report` e `--report-json` geram os relatórios Markdown e JSON em qualquer desfecho (pass, fail ou erro).
+- `--capture-device-logs` coleta logs nativos de crash (`adb logcat` / `simctl log`) em caso de falha.
+- Adicione `--triage-on-failure` (com `ANTHROPIC_API_KEY` ou `OPENAI_API_KEY` configurada) para anexar automaticamente a causa raiz provável ao relatório em caso de falha.
+- Adicione `--no-hoverfly` para rodar diretamente contra o backend real sem iniciar o proxy Hoverfly.
+
+### 4. Geração offline de flows e triagem pós-falha com IA
+
+- **Gerar um novo flow Maestro para revisão em PR** (nunca em runtime):
+
+  ```bash
+  npx mobile-test-automator generate \
+    --app-id com.example.app \
+    --story "Usuário autenticado conclui o checkout" \
+    --screenshot screen.png \
+    --hierarchy hierarchy.xml \
+    --example examples/smoke-flow.yaml \
+    --preflight-env PREFLIGHT_TOKEN \
+    -o flows/checkout.yaml
+  ```
+
+- **Triar uma falha de forma standalone** a partir dos artefatos de debug:
+
+  ```bash
+  npx mobile-test-automator triage \
+    -f examples/smoke-flow.yaml \
+    --debug-dir reports/debug \
+    --junit reports/junit.xml \
+    -o reports/triage.md \
+    --json-out reports/triage.json
+  ```
+
 ## Documentação
+
+- [`examples/`](examples/) — exemplos prontos para uso local ([`mobile-test-automator.config.json`](examples/mobile-test-automator.config.json), [`hoverfly-simulation.json`](examples/hoverfly-simulation.json), [`smoke-flow.yaml`](examples/smoke-flow.yaml)).
 
 - [`AGENTS.md`](AGENTS.md) — índice rápido do repositório, invariantes arquiteturais e comandos (ponto de entrada para agentes de IA e contribuidores).
 - [`docs/architecture.md`](docs/architecture.md) — diagrama de camadas e modelo de distribuição.
@@ -45,4 +132,4 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 
 ## Status
 
-Núcleo do orquestrador e Camada de IA implementados em `src/` (CLI com `init login`, `run`, `generate`, `triage`, `device trust-cert|proxy-set|proxy-clear`; `preflight` `api`/`ui`; wrappers de Maestro/Hoverfly; providers multimodais Anthropic/OpenAI sem SDKs extras; relatórios sempre ativos de execução `e2e-report.md` + `e2e-report.json` + `$GITHUB_STEP_SUMMARY` com parsing de JUnit XML, triagem automática pós-falha e captura de logs nativos de crash via `adb logcat`/`simctl log`; GitHub Action e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).
+Núcleo do orquestrador, Camada de IA e DX local implementados em `src/` (CLI com `doctor`, `init login`, `run`, `generate`, `triage`, `device trust-cert|proxy-set|proxy-clear`; `preflight` `api`/`ui`; wrappers de Maestro/Hoverfly; providers multimodais Anthropic/OpenAI sem SDKs extras; relatórios sempre ativos de execução `e2e-report.md` + `e2e-report.json` + `$GITHUB_STEP_SUMMARY` com parsing de JUnit XML, triagem automática pós-falha e captura de logs nativos de crash via `adb logcat`/`simctl log`; exemplos locais em `examples/`; GitHub Action standalone e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).

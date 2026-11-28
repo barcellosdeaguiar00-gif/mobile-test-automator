@@ -12,11 +12,13 @@ import { join } from "node:path";
 import {
   buildProgram,
   collectConfiguredSecrets,
+  doctorCommand,
   generateCommand,
   run,
   triageCommand,
 } from "./cli.js";
-import { writeConfig, type Config } from "./config.js";
+import { loadConfig, writeConfig, type Config } from "./config.js";
+import { validateMaestroFlowYaml } from "./ai/generate.js";
 import { captureDeviceLogs } from "./device.js";
 import { executionReportSchema } from "./report.js";
 import type {
@@ -1305,4 +1307,55 @@ test("collectConfiguredSecrets redacts inject.urlTemplate placeholders and AI AP
   assert.ok(secrets.includes("sk-anth-4"));
   assert.ok(secrets.includes("sk-openai-5"));
   assert.ok(secrets.includes("sk-cli-6"));
+});
+
+test("doctorCommand() forwards options to runDoctor and CLI rejects invalid --platform", async () => {
+  let receivedOpts: Record<string, unknown> | undefined;
+  const report = await doctorCommand(
+    {
+      platform: "ios",
+      configPath: "examples/mobile-test-automator.config.json",
+      checkAi: true,
+      skipHoverfly: true,
+      quiet: true,
+    },
+    {
+      runDoctorFn: async (opts) => {
+        receivedOpts = opts as Record<string, unknown>;
+        return {
+          ok: true,
+          platform: "ios",
+          checks: [],
+          summary: { pass: 1, warn: 0, fail: 0 },
+        };
+      },
+    },
+  );
+
+  assert.equal(report.ok, true);
+  assert.equal(receivedOpts?.platform, "ios");
+  assert.equal(receivedOpts?.checkAi, true);
+  assert.equal(receivedOpts?.skipHoverfly, true);
+
+  const program = buildProgram();
+  await assert.rejects(
+    () => program.parseAsync(["doctor", "--platform", "windows"], { from: "user" }),
+    /Invalid platform "windows"/,
+  );
+});
+
+test("repository examples/ files stay valid against configSchema and Maestro YAML validator", () => {
+  const cfg = loadConfig("examples/mobile-test-automator.config.json");
+  assert.equal(cfg.preflight?.login.mode, "api");
+  assert.equal(cfg.hoverfly?.simulationPath, "./examples/hoverfly-simulation.json");
+
+  const sim = JSON.parse(
+    readFileSync("examples/hoverfly-simulation.json", "utf-8"),
+  ) as { meta?: { schemaVersion?: string }; data?: { pairs?: unknown[] } };
+  assert.equal(sim.meta?.schemaVersion, "v5");
+  assert.ok(Array.isArray(sim.data?.pairs) && sim.data.pairs.length >= 1);
+
+  const flowYaml = readFileSync("examples/smoke-flow.yaml", "utf-8");
+  const validation = validateMaestroFlowYaml(flowYaml, "com.example.app");
+  assert.equal(validation.valid, true, validation.errors.join("; "));
 });

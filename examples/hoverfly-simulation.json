@@ -1,0 +1,40 @@
+{
+  "data": {
+    "pairs": [
+      {
+        "request": {
+          "path": [
+            {
+              "matcher": "exact",
+              "value": "/api/v1/feature-flags"
+            }
+          ],
+          "method": [
+            {
+              "matcher": "exact",
+              "value": "GET"
+            }
+          ]
+        },
+        "response": {
+          "status": 200,
+          "body": "{\"checkoutV2\":true,\"newOnboarding\":false,\"bannerMessage\":\"QA Spy Mode\"}",
+          "encodedBody": false,
+          "headers": {
+            "Content-Type": [
+              "application/json; charset=utf-8"
+            ]
+          }
+        }
+      }
+    ],
+    "globalActions": {
+      "delays": []
+    }
+  },
+  "meta": {
+    "schemaVersion": "v5",
+    "hoverflyVersion": "v1.10.0",
+    "timeExported": "2026-11-28T00:00:00Z"
+  }
+}

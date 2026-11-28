@@ -24,6 +24,12 @@ import {
   trustCaCert,
   type Platform,
 } from "./device.js";
+import {
+  formatDoctorReport,
+  runDoctor,
+  type DoctorOptions,
+  type DoctorReport,
+} from "./doctor.js";
 import { HoverflyController, type HoverflyOptions } from "./hoverfly.js";
 import {
   runMaestroFlow,
@@ -812,6 +818,48 @@ export async function triageCommand(
   return result;
 }
 
+export interface DoctorCommandOptions {
+  platform?: Platform;
+  configPath?: string;
+  checkAi?: boolean;
+  skipHoverfly?: boolean;
+  json?: boolean;
+  quiet?: boolean;
+}
+
+export interface DoctorCommandDependencies {
+  runDoctorFn?: typeof runDoctor;
+  exec?: DoctorOptions["exec"];
+  env?: NodeJS.ProcessEnv;
+  nodeVersion?: string;
+}
+
+export async function doctorCommand(
+  options: DoctorCommandOptions = {},
+  deps: DoctorCommandDependencies = {},
+): Promise<DoctorReport> {
+  const runDoctorFn = deps.runDoctorFn ?? runDoctor;
+  const report = await runDoctorFn({
+    platform: options.platform,
+    configPath: options.configPath,
+    checkAi: options.checkAi,
+    skipHoverfly: options.skipHoverfly,
+    exec: deps.exec,
+    env: deps.env,
+    nodeVersion: deps.nodeVersion,
+  });
+
+  if (!options.quiet) {
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatDoctorReport(report)}\n`);
+    }
+  }
+
+  return report;
+}
+
 export function buildProgram(): Command {
   const program = new Command();
   program
@@ -1064,6 +1112,38 @@ export function buildProgram(): Command {
           apiKeyEnv: opts.apiKeyEnv,
           baseUrl: opts.baseUrl,
         });
+      },
+    );
+
+  program
+    .command("doctor")
+    .option("-p, --platform <platform>", "Scope device checks to a platform (android or ios)")
+    .option("-c, --config <path>", "Path to mobile-test-automator config file")
+    .option("--ai", "Require AI provider API key (fails instead of warning if unset)")
+    .option("--no-hoverfly", "Skip checking for the Hoverfly binary")
+    .option("--json", "Output diagnostic report as JSON")
+    .description("Check local prerequisites (Node, Maestro, Hoverfly, adb/simctl, config, env vars)")
+    .action(
+      async (opts: {
+        platform?: string;
+        config?: string;
+        ai?: boolean;
+        hoverfly: boolean;
+        json?: boolean;
+      }) => {
+        if (opts.platform && opts.platform !== "android" && opts.platform !== "ios") {
+          throw new Error(
+            `Invalid platform "${opts.platform}", expected "android" or "ios"`,
+          );
+        }
+        const report = await doctorCommand({
+          platform: opts.platform as Platform | undefined,
+          configPath: opts.config,
+          checkAi: opts.ai,
+          skipHoverfly: !opts.hoverfly,
+          json: opts.json,
+        });
+        process.exitCode = report.ok ? 0 : 1;
       },
     );
 

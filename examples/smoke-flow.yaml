@@ -1,0 +1,11 @@
+appId: com.example.app
+---
+- launchApp:
+    clearState: true
+- openLink: "myapp://login?token=${PREFLIGHT_TOKEN}"
+- assertVisible:
+    id: "home_screen"
+- tapOn:
+    id: "checkout_button"
+- assertVisible:
+    id: "order_confirmation"
