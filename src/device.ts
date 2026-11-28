@@ -264,6 +264,60 @@ export async function clearAndroidProxy(options: {
   );
 }
 
+/**
+ * iOS Simulator shares the host macOS network stack, so there is no per-device
+ * proxy setting like Android's `settings put global http_proxy` — the proxy has
+ * to be set on the Mac's active network service via `networksetup`.
+ */
+export async function setMacProxy(options: {
+  host?: string;
+  port: number;
+  networkService?: string;
+  exec?: CommandExecutor;
+}): Promise<void> {
+  const exec = options.exec ?? defaultExec;
+  const host = options.host ?? "127.0.0.1";
+  const networkService = options.networkService ?? "Wi-Fi";
+  if (!/^[A-Za-z0-9._-]+$/.test(host)) {
+    throw new Error(`Invalid macOS proxy host "${host}"`);
+  }
+  if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
+    throw new Error(`Invalid macOS proxy port "${options.port}"`);
+  }
+  await execOrThrow(
+    exec,
+    "networksetup",
+    ["-setwebproxy", networkService, host, String(options.port)],
+    "Set macOS HTTP proxy",
+  );
+  await execOrThrow(
+    exec,
+    "networksetup",
+    ["-setsecurewebproxy", networkService, host, String(options.port)],
+    "Set macOS HTTPS proxy",
+  );
+}
+
+export async function clearMacProxy(options: {
+  networkService?: string;
+  exec?: CommandExecutor;
+} = {}): Promise<void> {
+  const exec = options.exec ?? defaultExec;
+  const networkService = options.networkService ?? "Wi-Fi";
+  await execOrThrow(
+    exec,
+    "networksetup",
+    ["-setwebproxystate", networkService, "off"],
+    "Clear macOS HTTP proxy",
+  );
+  await execOrThrow(
+    exec,
+    "networksetup",
+    ["-setsecurewebproxystate", networkService, "off"],
+    "Clear macOS HTTPS proxy",
+  );
+}
+
 const DEFAULT_LOG_MAX_LINES = 400;
 const DEFAULT_LOG_MAX_BYTES = 131_072; // 128 KiB
 

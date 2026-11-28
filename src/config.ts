@@ -42,6 +42,8 @@ const hoverflySchema = z.object({
   adminPort: z.number().int().min(1).max(65535).optional(),
   simulationPath: z.string().min(1).optional(),
   androidProxy: z.boolean().optional(),
+  iosProxy: z.boolean().optional(),
+  iosNetworkService: z.string().min(1).optional(),
 });
 
 const aiSchema = z.object({

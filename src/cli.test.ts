@@ -178,6 +178,92 @@ test("run() configures Android proxy AFTER preflight and clears it in finally", 
   });
 });
 
+test("run() configures macOS proxy for --platform ios AFTER preflight and clears it in finally", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      {
+        preflight: {
+          login: { mode: "ui", flowPath: "flows/login.yaml" },
+        },
+        hoverfly: { proxyPort: 8500, iosProxy: true },
+      },
+      configPath,
+    );
+
+    const timeline: string[] = [];
+    await run(
+      "flows/checkout.yaml",
+      { configPath, platform: "ios", device: "SIMULATOR-UDID", quiet: true },
+      {
+        runPreflightFn: async () => {
+          timeline.push("preflight:ui");
+          return { mode: "ui", env: {} };
+        },
+        createHoverfly: (opts) => ({
+          proxyPort: opts.proxyPort ?? 8500,
+          start: async () => {
+            timeline.push("hoverfly:start");
+          },
+          loadSimulationFile: async () => {},
+          stop: async () => {
+            timeline.push("hoverfly:stop");
+          },
+        }),
+        setMacProxyFn: async ({ port, networkService }) => {
+          timeline.push(`proxy:set:${port}:${networkService ?? "Wi-Fi"}`);
+        },
+        clearMacProxyFn: async (opts) => {
+          timeline.push(`proxy:clear:${opts?.networkService ?? "Wi-Fi"}`);
+        },
+        runMaestroFn: async () => {
+          timeline.push("maestro:test");
+          return { passed: true, exitCode: 0, stdout: "ok", stderr: "" };
+        },
+      },
+    );
+
+    assert.deepEqual(timeline, [
+      "preflight:ui",
+      "hoverfly:start",
+      "proxy:set:8500:Wi-Fi",
+      "maestro:test",
+      "proxy:clear:Wi-Fi",
+      "hoverfly:stop",
+    ]);
+  });
+});
+
+test("run() does not configure macOS proxy for --platform android even if iosProxy is set", async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      { hoverfly: { proxyPort: 8500, iosProxy: true } },
+      configPath,
+    );
+
+    let macProxyCalled = false;
+    await run(
+      "flows/checkout.yaml",
+      { configPath, platform: "android", quiet: true },
+      {
+        createHoverfly: (opts) => ({
+          proxyPort: opts.proxyPort ?? 8500,
+          start: async () => {},
+          loadSimulationFile: async () => {},
+          stop: async () => {},
+        }),
+        setMacProxyFn: async () => {
+          macProxyCalled = true;
+        },
+        runMaestroFn: async () => ({ passed: true, exitCode: 0, stdout: "ok", stderr: "" }),
+      },
+    );
+
+    assert.equal(macProxyCalled, false);
+  });
+});
+
 test("run() always stops Hoverfly even if Maestro fails or throws", async () => {
   await withTempDir(async (dir) => {
     const configPath = join(dir, "config.json");
