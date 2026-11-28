@@ -18,6 +18,7 @@
     "build:action": "esbuild src/action-entry.ts --bundle --minify --platform=node --target=node20 --format=cjs --define:import.meta.url='\"\"' --outfile=dist/action-entry.cjs",
     "build": "npm run build:tsc && npm run build:action",
     "test": "node --test \"dist/**/*.test.js\"",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
