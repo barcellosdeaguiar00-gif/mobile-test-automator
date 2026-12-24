@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   LlmCompletionRequest,
   LlmCompletionResponse,
@@ -132,17 +132,131 @@ test("collectDebugArtifacts validates directory and collects nested screenshots 
   });
 });
 
-test("collectDebugArtifacts caps directory walk at 100 entries", async () => {
+test("collectDebugArtifacts reaches the newest run in a debug directory full of older runs", async () => {
   await withTempDir((dir) => {
-    for (let i = 0; i < 120; i++) {
-      writeFileSync(join(dir, `entry-${String(i).padStart(3, "0")}.txt`), `text ${i}`);
+    const runStartedAt = 1_700_000_100_000;
+    for (let i = 0; i < 40; i++) {
+      const runDir = join(dir, `run-${String(i).padStart(2, "0")}`);
+      mkdirSync(runDir);
+      for (const name of ["screenshot.png", "maestro.log", "commands.json"]) {
+        const path = join(runDir, name);
+        writeFileSync(path, name === "screenshot.png" ? FAKE_PNG : "[]");
+        const mtime = new Date(i === 39 ? runStartedAt : runStartedAt - 1_000);
+        utimesSync(path, mtime, mtime);
+      }
     }
-    const collected = collectDebugArtifacts(dir);
-    assert.equal(collected.textFiles.length, 10);
-    // Walk stops after 100 sorted entries (000..099), so 100..119 are never visited
-    for (const file of collected.textFiles) {
-      assert.doesNotMatch(file.path, /entry-1\d\d\.txt$/);
-    }
+
+    const newest = join(dir, "run-39");
+    assert.equal(
+      collectDebugArtifacts(dir).images[0],
+      join(newest, "screenshot.png"),
+    );
+
+    const currentRun = collectDebugArtifacts(dir, undefined, runStartedAt);
+    assert.deepEqual(currentRun.images, [join(newest, "screenshot.png")]);
+    assert.deepEqual(
+      currentRun.textFiles.map((f) => f.path),
+      [join(newest, "commands.json"), join(newest, "maestro.log")],
+    );
+  });
+});
+
+test("triageFailure on a folder of flows sends every flow and the failed flow's evidence first", async () => {
+  await withTempDir(async (dir) => {
+    const flowsDir = join(dir, "suite");
+    mkdirSync(flowsDir);
+    const debugDir = join(dir, "debug");
+    const names = ["a_ok", "b_fail", "c_ok", "d_ok", "e_ok"];
+    names.forEach((name, i) => {
+      writeFileSync(join(flowsDir, `${name}.yaml`), `appId: com.app\n---\n- tapOn: ${name}\n`);
+      const files = ["commands.json", "manifest.json", "maestro.log"];
+      if (name === "b_fail") files.push("screen-hierarchy/step-004.json");
+      for (const file of files) {
+        const path = join(debugDir, name, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "{}");
+        // Maestro ran the failing flow first, so its files are the oldest.
+        const mtime = name === "b_fail" ? 1_700_000_000 : 1_700_000_100 + i;
+        utimesSync(path, mtime, mtime);
+      }
+    });
+
+    let prompt = "";
+    const result = await triageFailure(
+      { flowPath: flowsDir, debugDir },
+      {
+        name: "anthropic",
+        model: "stub",
+        complete: async (request) => {
+          prompt = JSON.stringify(request.messages);
+          return {
+            text: JSON.stringify({
+              classification: "unknown",
+              confidence: "low",
+              summary: "s",
+              rootCause: "r",
+            }),
+            model: "stub",
+          };
+        },
+      },
+    );
+
+    for (const name of names) assert.ok(prompt.includes(`- tapOn: ${name}`));
+    assert.deepEqual(
+      result.artifactsCollected.textFiles.slice(0, 4).sort(),
+      ["commands.json", "maestro.log", "manifest.json", "screen-hierarchy/step-004.json"].map(
+        (file) => join(debugDir, "b_fail", file),
+      ),
+    );
+  });
+});
+
+test("collectDebugArtifacts keeps the end of logs and the whole of a pretty-printed hierarchy", async () => {
+  await withTempDir((dir) => {
+    writeFileSync(
+      join(dir, "device-logcat.txt"),
+      `boot\n${"noise\n".repeat(50_000)}FATAL EXCEPTION: main`,
+    );
+    const hierarchy = {
+      children: Array.from({ length: 400 }, (_, i) => ({
+        attributes: { text: `row ${i}`, enabled: "true" },
+      })),
+    };
+    mkdirSync(join(dir, "screen-hierarchy"));
+    writeFileSync(
+      join(dir, "screen-hierarchy", "step-005.json"),
+      JSON.stringify(hierarchy, null, 2),
+    );
+
+    const { textFiles } = collectDebugArtifacts(dir);
+    const log = textFiles.find((f) => f.path.endsWith("device-logcat.txt"))!;
+    assert.equal(log.truncated, true);
+    assert.ok(log.content.length <= 16_000);
+    assert.match(log.content, /^\[truncated to last 16000 chars/);
+    assert.match(log.content, /FATAL EXCEPTION: main$/);
+
+    const screen = textFiles.find((f) => f.path.endsWith("step-005.json"))!;
+    assert.equal(screen.truncated, false);
+    assert.deepEqual(JSON.parse(screen.content), hierarchy);
+  });
+});
+
+test("readBoundedTextFile does not leak part of a secret cut at the start of a kept tail", async () => {
+  await withTempDir((dir) => {
+    const path = join(dir, "device.log");
+    const secret = "s3cr3t-token-value";
+    // The kept tail would begin inside the secret if text were cut before redaction.
+    writeFileSync(path, `${"x".repeat(300)}${secret}${"y".repeat(130)}`);
+    const { content } = readBoundedTextFile(
+      path,
+      200,
+      "log",
+      (text) => text.replaceAll(secret, "[REDACTED]"),
+      "end",
+    );
+    assert.doesNotMatch(content, /token|value/);
+    assert.match(content, /y{130}$/);
   });
 });
 

@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { z } from "zod";
-import { readBoundedUtf8Prefix } from "./ai/provider.js";
+import { readBoundedUtf8 } from "./ai/provider.js";
 import { TEXT_EXTENSIONS, triageReportSchema, type TriageReport } from "./ai/triage.js";
 import { redactSecrets } from "./preflight.js";
 
@@ -575,7 +575,7 @@ export function parseJunitXml(xml: string): JunitTestSummary {
  * Reads up to 512 KiB of a JUnit XML file using bounded fd reads and parses it.
  */
 export function readJunitReport(filePath: string): JunitTestSummary {
-  const { text } = readBoundedUtf8Prefix(
+  const { text } = readBoundedUtf8(
     filePath,
     MAX_JUNIT_FILE_BYTES,
     "JUnit XML report",

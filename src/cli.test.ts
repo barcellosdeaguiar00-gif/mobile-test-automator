@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -904,6 +905,10 @@ test("run() on FAIL enforces timeline (preflight -> hoverfly:start -> maestro:fa
   await withTempDir(async (dir) => {
     const configPath = join(dir, "config.json");
     const debugOutput = join(dir, "reports", "android-debug");
+    const olderRunLog = join(debugOutput, "older-run.log");
+    mkdirSync(debugOutput, { recursive: true });
+    writeFileSync(olderRunLog, "from an earlier run");
+    utimesSync(olderRunLog, 1_700_000_000, 1_700_000_000);
     const junitPath = join(dir, "reports", "junit.xml");
     const reportPath = join(dir, "reports", "android-e2e-report.md");
     const reportJsonPath = join(dir, "reports", "android-e2e-report.json");
@@ -1063,6 +1068,7 @@ test("run() on FAIL enforces timeline (preflight -> hoverfly:start -> maestro:fa
     assert.equal(capturedProviderOpts?.provider, "anthropic");
     assert.equal(capturedProviderOpts?.model, "claude-sonnet-4-20250514");
     assert.equal(capturedTriageOpts?.debugDir, debugOutput);
+    assert.ok(capturedTriageOpts.debugSinceMs! > 1_700_000_000_000);
     assert.equal(capturedTriageOpts?.junitPath, junitPath);
     assert.ok(capturedTriageOpts?.secretsToRedact?.includes(apiSecret));
     assert.ok(capturedTriageOpts?.secretsToRedact?.includes(liveToken));
@@ -1070,6 +1076,7 @@ test("run() on FAIL enforces timeline (preflight -> hoverfly:start -> maestro:fa
     const expectedDeviceLog = join(debugOutput, "device.log");
     assert.equal(res.report?.artifacts.deviceLogPath, expectedDeviceLog);
     assert.ok(res.report?.artifacts.textLogs.includes(expectedDeviceLog));
+    assert.ok(!res.report?.artifacts.textLogs.includes(olderRunLog));
     assert.ok(res.report?.artifacts.screenshots.includes(join(debugOutput, "after.png")));
 
     const md = readFileSync(reportPath, "utf-8");

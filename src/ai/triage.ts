@@ -5,23 +5,26 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { redactSecrets } from "../preflight.js";
 import {
+  compactJson,
   getErrorMessage,
   loadImageAsContentPart,
-  readBoundedUtf8Prefix,
+  readBoundedUtf8,
   type AiProviderName,
   type LlmContentPart,
   type LlmProvider,
 } from "./provider.js";
 
 const JWT_PATTERN = /\beyJ[\w-]+\.[\w-]+\.[\w-]*/g;
-const MAX_DEBUG_WALK_ENTRIES = 100;
+const MAX_DEBUG_WALK_ENTRIES = 5_000;
 const MAX_DEBUG_IMAGES = 3;
 const MAX_DEBUG_TEXT_FILES = 10;
 const MAX_TEXT_ARTIFACT_CHARS = 16_000;
+const MAX_HIERARCHY_CHARS = 40_000;
+const MAX_FLOW_FOLDER_CHARS = 40_000;
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 export const TEXT_EXTENSIONS = new Set([".log", ".txt", ".json", ".xml", ".yaml", ".yml"]);
@@ -78,6 +81,8 @@ export interface CollectedDebugArtifacts {
 export interface TriageOptions {
   flowPath: string;
   debugDir?: string;
+  /** Ignore files in `debugDir` last modified before this time, such as those of earlier runs. */
+  debugSinceMs?: number;
   beforeScreenshotPath?: string;
   afterScreenshotPath?: string;
   beforeHierarchyPath?: string;
@@ -121,21 +126,29 @@ function isScreenshotPath(filePath: string): boolean {
   return /screenshot/i.test(filePath);
 }
 
+function isHierarchyPath(filePath: string): boolean {
+  return /hierarchy/i.test(join(basename(dirname(filePath)), basename(filePath)));
+}
+
 /**
  * Reads a text file up to `maxChars` characters using bounded fd reads (at most `maxChars * 4` bytes)
- * so huge logs never exhaust memory, appending a truncation notice if exceeded.
+ * so huge logs never exhaust memory, adding a truncation notice where text was cut.
+ * `keep` selects which end of an oversized file survives.
  */
 export function readBoundedTextFile(
   filePath: string,
   maxChars: number,
   label: string,
   redact: (text: string) => string = (text) => text,
+  keep: "start" | "end" = "start",
 ): { content: string; truncated: boolean } {
   const safeMaxChars = Math.max(0, Math.trunc(maxChars));
-  const raw = readBoundedUtf8Prefix(filePath, safeMaxChars * 4, label);
+  const raw = readBoundedUtf8(filePath, safeMaxChars * 4, label, keep);
   const { fileSize, bytesRead } = raw;
   // Redact before truncating so a secret cut at the boundary cannot survive in part.
-  const text = redact(raw.text);
+  const redacted = redact(raw.text);
+  const text =
+    extname(filePath).toLowerCase() === ".json" ? compactJson(redacted) : redacted;
 
   if (fileSize <= bytesRead && text.length <= safeMaxChars) {
     return { content: text, truncated: false };
@@ -145,6 +158,15 @@ export function readBoundedTextFile(
     fileSize > bytesRead
       ? `original size ${fileSize} bytes`
       : `original length ${text.length} chars`;
+  if (keep === "end") {
+    const notice = `[truncated to last ${safeMaxChars} chars; ${sizeInfo}]...\n`;
+    const keepChars = Math.max(0, safeMaxChars - notice.length);
+    return {
+      content: notice + text.slice(Math.max(0, text.length - keepChars)),
+      truncated: true,
+    };
+  }
+
   const notice = `\n...[truncated to ${safeMaxChars} chars; ${sizeInfo}]`;
   const keepChars = Math.max(0, safeMaxChars - notice.length);
   return {
@@ -257,11 +279,13 @@ export function extractJsonBlock(rawText: string): string {
 }
 
 /**
- * Recursively collects bounded screenshot and log/text artifacts from a Maestro `--debug-output` directory.
+ * Recursively collects bounded screenshot and log/text artifacts from a Maestro `--debug-output` directory,
+ * newest first, skipping files last modified before `sinceMs`.
  */
 export function collectDebugArtifacts(
   debugDir: string,
   redact?: (text: string) => string,
+  sinceMs = 0,
 ): CollectedDebugArtifacts {
   let rootStat;
   try {
@@ -322,7 +346,7 @@ export function collectDebugArtifacts(
       } catch {
         continue;
       }
-      if (!fileStat.isFile()) {
+      if (!fileStat.isFile() || fileStat.mtimeMs < sinceMs) {
         continue;
       }
 
@@ -348,9 +372,17 @@ export function collectDebugArtifacts(
     .map((f) => f.path);
 
   const textFiles: CollectedTextArtifact[] = [];
+  // Maestro writes `<flow>/screen-hierarchy/` only for flows that failed, so their logs come first.
+  const failedFlowDirs = discovered
+    .filter((f) => isHierarchyPath(f.path))
+    .map((f) => dirname(dirname(f.path)) + sep);
+  const isFromFailedFlow = (f: DiscoveredFile): boolean =>
+    failedFlowDirs.some((dir) => f.path.startsWith(dir));
   const candidateTextFiles = discovered
     .filter((f) => TEXT_EXTENSIONS.has(f.ext))
     .sort((a, b) => {
+      const failedDiff = Number(isFromFailedFlow(b)) - Number(isFromFailedFlow(a));
+      if (failedDiff !== 0) return failedDiff;
       const mtimeDiff = b.mtimeMs - a.mtimeMs;
       if (mtimeDiff !== 0) return mtimeDiff;
       return compareStrings(a.path, b.path);
@@ -361,9 +393,11 @@ export function collectDebugArtifacts(
     try {
       const { content, truncated } = readBoundedTextFile(
         f.path,
-        MAX_TEXT_ARTIFACT_CHARS,
+        isHierarchyPath(f.path) ? MAX_HIERARCHY_CHARS : MAX_TEXT_ARTIFACT_CHARS,
         "debug artifact",
         redact,
+        // Logs and command lists are chronological, so the failure is at the end.
+        isHierarchyPath(f.path) ? "start" : "end",
       );
       textFiles.push({
         path: f.path,
@@ -474,6 +508,21 @@ function readRequiredTextFile(filePath: string, label: string): string {
   }
 }
 
+/** Reads the flow, or every flow file when `flowPath` is a folder of flows. */
+function readFlowSource(flowPath: string, redact: (text: string) => string): string {
+  if (!statSync(flowPath, { throwIfNoEntry: false })?.isDirectory()) {
+    return redact(readRequiredTextFile(flowPath, "Maestro flow"));
+  }
+  // shortcut: a suite over the cap loses its last files, read only the failed ones from JUnit then.
+  return redact(
+    readdirSync(flowPath, { recursive: true, encoding: "utf-8" })
+      .filter((name) => /\.ya?ml$/i.test(name))
+      .sort(compareStrings)
+      .map((name) => `# ${name}\n${readRequiredTextFile(join(flowPath, name), "Maestro flow")}`)
+      .join("\n"),
+  ).slice(0, MAX_FLOW_FOLDER_CHARS);
+}
+
 function redactReport(report: TriageReport, secrets: string[]): TriageReport {
   if (secrets.length === 0) {
     return report;
@@ -563,9 +612,7 @@ export async function triageFailure(
   const redact = (text: string): string =>
     redactSecrets(text, secrets).replace(JWT_PATTERN, "[REDACTED]");
 
-  const flowYaml = redact(
-    readRequiredTextFile(options.flowPath, "Maestro flow"),
-  );
+  const flowYaml = readFlowSource(options.flowPath, redact);
   const parts: LlmContentPart[] = [
     {
       type: "text",
@@ -577,10 +624,14 @@ export async function triageFailure(
   const collectedTextPaths: string[] = [];
   const loadedImageResolvedPaths = new Set<string>();
 
-  const appendTextArtifact = (filePath: string, heading: string): void => {
+  const appendTextArtifact = (
+    filePath: string,
+    heading: string,
+    maxChars: number,
+  ): void => {
     const { content } = readBoundedTextFile(
       filePath,
-      MAX_TEXT_ARTIFACT_CHARS,
+      maxChars,
       heading,
       redact,
     );
@@ -604,13 +655,25 @@ export async function triageFailure(
   };
 
   if (options.junitPath) {
-    appendTextArtifact(options.junitPath, "JUnit XML report");
+    appendTextArtifact(
+      options.junitPath,
+      "JUnit XML report",
+      MAX_TEXT_ARTIFACT_CHARS,
+    );
   }
   if (options.beforeHierarchyPath) {
-    appendTextArtifact(options.beforeHierarchyPath, "Before UI hierarchy");
+    appendTextArtifact(
+      options.beforeHierarchyPath,
+      "Before UI hierarchy",
+      MAX_HIERARCHY_CHARS,
+    );
   }
   if (options.afterHierarchyPath) {
-    appendTextArtifact(options.afterHierarchyPath, "After UI hierarchy");
+    appendTextArtifact(
+      options.afterHierarchyPath,
+      "After UI hierarchy",
+      MAX_HIERARCHY_CHARS,
+    );
   }
 
   if (options.beforeScreenshotPath) {
@@ -621,7 +684,11 @@ export async function triageFailure(
   }
 
   if (options.debugDir) {
-    const debugArtifacts = collectDebugArtifacts(options.debugDir, redact);
+    const debugArtifacts = collectDebugArtifacts(
+      options.debugDir,
+      redact,
+      options.debugSinceMs,
+    );
     for (const textArtifact of debugArtifacts.textFiles) {
       collectedTextPaths.push(textArtifact.path);
       parts.push({

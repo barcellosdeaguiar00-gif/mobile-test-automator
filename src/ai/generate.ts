@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
+  compactJson,
   getErrorMessage,
   loadImageAsContentPart,
-  readBoundedUtf8Prefix,
+  readBoundedUtf8,
   type AiProviderName,
   type LlmContentPart,
   type LlmMessage,
@@ -182,11 +183,12 @@ function resolveStoryText(story: string): string {
 }
 
 function readHierarchyWithCap(hierarchyPath: string): string {
-  const { text, fileSize, bytesRead } = readBoundedUtf8Prefix(
+  const { text: raw, fileSize, bytesRead } = readBoundedUtf8(
     hierarchyPath,
     MAX_HIERARCHY_CHARS * 4,
     "accessibility hierarchy",
   );
+  const text = compactJson(raw);
   if (fileSize <= bytesRead && text.length <= MAX_HIERARCHY_CHARS) {
     return text;
   }

@@ -217,14 +217,24 @@ async function postJson<T extends Record<string, unknown>>(options: {
   return parsed as T;
 }
 
+/** Maestro pretty-prints its JSON; removing the whitespace halves a UI hierarchy. */
+export function compactJson(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text));
+  } catch {
+    return text;
+  }
+}
+
 /**
  * Reads up to `maxBytes` UTF-8 bytes from a regular file using bounded file descriptor reads
  * so oversized files never exhaust memory.
  */
-export function readBoundedUtf8Prefix(
+export function readBoundedUtf8(
   filePath: string,
   maxBytes: number,
   label: string,
+  keep: "start" | "end" = "start",
 ): { text: string; fileSize: number; bytesRead: number } {
   let fd: number | undefined;
   try {
@@ -240,9 +250,16 @@ export function readBoundedUtf8Prefix(
     }
 
     const buffer = Buffer.allocUnsafe(targetBytes);
+    const offset = keep === "end" ? stat.size - targetBytes : 0;
     let totalRead = 0;
     while (totalRead < targetBytes) {
-      const chunk = readSync(fd, buffer, totalRead, targetBytes - totalRead, null);
+      const chunk = readSync(
+        fd,
+        buffer,
+        totalRead,
+        targetBytes - totalRead,
+        offset + totalRead,
+      );
       if (chunk === 0) {
         break;
       }

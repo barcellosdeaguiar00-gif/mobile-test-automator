@@ -451,3 +451,25 @@ test("generateMaestroFlow reports contextual errors for missing @story, hierarch
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("generateMaestroFlow sends every element of a pretty-printed Maestro hierarchy", async () => {
+  const dir = makeTempDir();
+  try {
+    const hierarchyPath = join(dir, "hierarchy.json");
+    const children = Array.from({ length: 500 }, (_, i) => ({ attributes: { text: `row-${i}` } }));
+    const pretty = JSON.stringify({ children }, null, 4);
+    assert.ok(pretty.length > 40_000);
+    writeFileSync(hierarchyPath, pretty);
+
+    const requests: LlmCompletionRequest[] = [];
+    await generateMaestroFlow(
+      { appId: "com.app", story: "Open the last row.", hierarchyPath },
+      createFakeProvider(["```yaml\nappId: com.app\n---\n- launchApp\n```"], requests),
+    );
+    const prompt = JSON.stringify(requests[0].messages);
+    assert.ok(prompt.includes("row-499"));
+    assert.doesNotMatch(prompt, /TRUNCATED/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
