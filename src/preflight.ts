@@ -39,6 +39,15 @@ export function redactSecrets(text: string, secrets: string[]): string {
   for (const secret of secrets) {
     if (!secret) continue;
     candidates.add(secret);
+    // Artifacts carry the same value JSON- or XML-escaped.
+    candidates.add(JSON.stringify(secret).slice(1, -1));
+    candidates.add(
+      secret
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;"),
+    );
     const encoded = encodeURIComponent(secret);
     if (encoded) {
       candidates.add(encoded);

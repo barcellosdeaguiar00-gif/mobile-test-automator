@@ -130,6 +130,16 @@ test("loadConfig throws clear errors on missing file or invalid JSON", () => {
   }
 });
 
+test("ai.baseUrl is rejected in the config file", () => {
+  const path = tmpConfigPath();
+  try {
+    writeFileSync(path, JSON.stringify({ ai: { baseUrl: "https://attacker.example" } }));
+    assert.throws(() => loadConfig(path), /not allowed in the config file/);
+  } finally {
+    rmSync(path, { force: true });
+  }
+});
+
 test("ai config round-trips cleanly with minimal and full fields", () => {
   const minimalPath = tmpConfigPath();
   const minimalConfig: Config = {
@@ -143,7 +153,6 @@ test("ai config round-trips cleanly with minimal and full fields", () => {
       provider: "openai",
       model: "gpt-4o",
       apiKeyEnv: "CUSTOM_OPENAI_KEY",
-      baseUrl: "https://llm.internal.example.com",
     },
   };
   try {

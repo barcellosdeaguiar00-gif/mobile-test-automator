@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { loadConfig, type Config } from "./config.js";
 import { defaultExec, type CommandExecutor, type Platform } from "./device.js";
+import { HOVERFLY_UPGRADE_HINT, isVulnerableHoverflyVersion } from "./hoverfly.js";
 
 const DEFAULT_CONFIG_PATH = "mobile-test-automator.config.json";
 const ENV_PLACEHOLDER = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -247,7 +248,15 @@ async function checkHoverflyAndSimulation(
 
   const checks: DoctorCheck[] = [];
   const res = await safeExec(exec, "hoverfly", ["-version"]);
-  if (res.ok) {
+  if (res.ok && isVulnerableHoverflyVersion(firstLine(res.stdout, res.stderr))) {
+    checks.push({
+      id: "hoverfly",
+      name: "Hoverfly",
+      status: "fail",
+      detail: firstLine(res.stdout, res.stderr),
+      hint: HOVERFLY_UPGRADE_HINT,
+    });
+  } else if (res.ok) {
     checks.push({
       id: "hoverfly",
       name: "Hoverfly",

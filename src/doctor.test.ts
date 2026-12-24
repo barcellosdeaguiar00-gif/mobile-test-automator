@@ -27,7 +27,7 @@ function makeHealthyExec(): CommandExecutor {
       return { exitCode: 0, stdout: "1.39.1\n", stderr: "" };
     }
     if (binary === "hoverfly" && args[0] === "-version") {
-      return { exitCode: 0, stdout: "v1.10.2\n", stderr: "" };
+      return { exitCode: 0, stdout: "v1.12.18\n", stderr: "" };
     }
     if (binary === "adb" && args[0] === "version") {
       return {

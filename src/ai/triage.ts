@@ -17,13 +17,14 @@ import {
   type LlmProvider,
 } from "./provider.js";
 
+const JWT_PATTERN = /\beyJ[\w-]+\.[\w-]+\.[\w-]*/g;
 const MAX_DEBUG_WALK_ENTRIES = 100;
 const MAX_DEBUG_IMAGES = 3;
 const MAX_DEBUG_TEXT_FILES = 10;
 const MAX_TEXT_ARTIFACT_CHARS = 16_000;
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
-const TEXT_EXTENSIONS = new Set([".log", ".txt", ".json", ".xml", ".yaml", ".yml"]);
+export const TEXT_EXTENSIONS = new Set([".log", ".txt", ".json", ".xml", ".yaml", ".yml"]);
 
 function optionalNullable<T extends z.ZodType>(schema: T) {
   return z.preprocess(
@@ -128,13 +129,13 @@ export function readBoundedTextFile(
   filePath: string,
   maxChars: number,
   label: string,
+  redact: (text: string) => string = (text) => text,
 ): { content: string; truncated: boolean } {
   const safeMaxChars = Math.max(0, Math.trunc(maxChars));
-  const { text, fileSize, bytesRead } = readBoundedUtf8Prefix(
-    filePath,
-    safeMaxChars * 4,
-    label,
-  );
+  const raw = readBoundedUtf8Prefix(filePath, safeMaxChars * 4, label);
+  const { fileSize, bytesRead } = raw;
+  // Redact before truncating so a secret cut at the boundary cannot survive in part.
+  const text = redact(raw.text);
 
   if (fileSize <= bytesRead && text.length <= safeMaxChars) {
     return { content: text, truncated: false };
@@ -258,7 +259,10 @@ export function extractJsonBlock(rawText: string): string {
 /**
  * Recursively collects bounded screenshot and log/text artifacts from a Maestro `--debug-output` directory.
  */
-export function collectDebugArtifacts(debugDir: string): CollectedDebugArtifacts {
+export function collectDebugArtifacts(
+  debugDir: string,
+  redact?: (text: string) => string,
+): CollectedDebugArtifacts {
   let rootStat;
   try {
     rootStat = statSync(debugDir);
@@ -359,6 +363,7 @@ export function collectDebugArtifacts(debugDir: string): CollectedDebugArtifacts
         f.path,
         MAX_TEXT_ARTIFACT_CHARS,
         "debug artifact",
+        redact,
       );
       textFiles.push({
         path: f.path,
@@ -554,8 +559,9 @@ export async function triageFailure(
   const secrets = (options.secretsToRedact ?? []).filter(
     (secret) => secret.length > 0,
   );
+  // Standalone triage never sees the preflight token, so JWTs are matched by shape.
   const redact = (text: string): string =>
-    secrets.length > 0 ? redactSecrets(text, secrets) : text;
+    redactSecrets(text, secrets).replace(JWT_PATTERN, "[REDACTED]");
 
   const flowYaml = redact(
     readRequiredTextFile(options.flowPath, "Maestro flow"),
@@ -576,6 +582,7 @@ export async function triageFailure(
       filePath,
       MAX_TEXT_ARTIFACT_CHARS,
       heading,
+      redact,
     );
     collectedTextPaths.push(filePath);
     parts.push({
@@ -614,7 +621,7 @@ export async function triageFailure(
   }
 
   if (options.debugDir) {
-    const debugArtifacts = collectDebugArtifacts(options.debugDir);
+    const debugArtifacts = collectDebugArtifacts(options.debugDir, redact);
     for (const textArtifact of debugArtifacts.textFiles) {
       collectedTextPaths.push(textArtifact.path);
       parts.push({

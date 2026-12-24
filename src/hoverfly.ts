@@ -1,10 +1,29 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+/** Oldest release without known high/critical advisories (CVE-2025-54123, CVE-2026-144956). */
+const MIN_HOVERFLY_VERSION = [1, 12, 17] as const;
+
+/** True when `text` contains a Hoverfly version older than the minimum safe release. */
+export function isVulnerableHoverflyVersion(text: string): boolean {
+  const match = /v?(\d+)\.(\d+)\.(\d+)/.exec(text);
+  if (!match) return false;
+  for (const [i, min] of MIN_HOVERFLY_VERSION.entries()) {
+    const actual = Number(match[i + 1]);
+    if (actual !== min) return actual < min;
+  }
+  return false;
+}
+
+export const HOVERFLY_UPGRADE_HINT = `Upgrade Hoverfly to v${MIN_HOVERFLY_VERSION.join(".")} or newer: older releases allow remote code execution (CVE-2025-54123)`;
+
 export interface HoverflyOptions {
   proxyPort?: number;
   adminPort?: number;
   binary?: string;
+  /** CA used to sign intercepted HTTPS; without it Hoverfly uses its publicly known default. */
+  caCertPath?: string;
+  caKeyPath?: string;
   startupTimeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -17,6 +36,7 @@ export class HoverflyController {
   readonly proxyPort: number;
   readonly adminPort: number;
   private readonly binary: string;
+  private readonly caArgs: string[];
   private readonly startupTimeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private process: ChildProcess | undefined;
@@ -25,6 +45,13 @@ export class HoverflyController {
     this.proxyPort = options.proxyPort ?? 8500;
     this.adminPort = options.adminPort ?? 8888;
     this.binary = options.binary ?? "hoverfly";
+    if (Boolean(options.caCertPath) !== Boolean(options.caKeyPath)) {
+      throw new Error("Hoverfly CA requires both the certificate and the key path");
+    }
+    this.caArgs =
+      options.caCertPath && options.caKeyPath
+        ? ["-cert", options.caCertPath, "-key", options.caKeyPath]
+        : [];
     this.startupTimeoutMs = options.startupTimeoutMs ?? 5000;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -40,6 +67,7 @@ export class HoverflyController {
       String(this.proxyPort),
       "-ap",
       String(this.adminPort),
+      ...this.caArgs,
     ]);
     this.process = child;
 
@@ -95,10 +123,22 @@ export class HoverflyController {
 
     try {
       await Promise.race([healthCheck, spawnError]);
+      await this.assertSafeVersion();
     } catch (err) {
       aborted = true;
       await this.stop();
       throw err;
+    }
+  }
+
+  private async assertSafeVersion(): Promise<void> {
+    const res = await this.fetchImpl(
+      `http://localhost:${this.adminPort}/api/v2/hoverfly/version`,
+      { signal: AbortSignal.timeout(1000) },
+    );
+    const version = await res.text();
+    if (isVulnerableHoverflyVersion(version)) {
+      throw new Error(`Refusing to run Hoverfly ${version.trim()}. ${HOVERFLY_UPGRADE_HINT}`);
     }
   }
 

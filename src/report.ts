@@ -2,16 +2,19 @@ import {
   appendFileSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
+  readFileSync,
   readSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { readBoundedUtf8Prefix } from "./ai/provider.js";
-import { triageReportSchema, type TriageReport } from "./ai/triage.js";
+import { TEXT_EXTENSIONS, triageReportSchema, type TriageReport } from "./ai/triage.js";
 import { redactSecrets } from "./preflight.js";
 
 const MAX_JUNIT_FILE_BYTES = 512 * 1024;
@@ -25,6 +28,36 @@ const NAMED_XML_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
 };
+
+/**
+ * Redacts secrets in place from text artifacts Maestro wrote (JUnit XML, debug logs).
+ * Only files modified since `sinceMs` are touched, so pre-existing files in a shared
+ * directory are never rewritten.
+ */
+export function redactArtifactFiles(
+  paths: string[],
+  secrets: string[],
+  sinceMs: number,
+): void {
+  for (const path of paths) {
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) {
+      redactArtifactFiles(
+        readdirSync(path).map((name) => join(path, name)),
+        secrets,
+        sinceMs,
+      );
+    } else if (
+      stat.isFile() &&
+      stat.mtimeMs >= sinceMs &&
+      TEXT_EXTENSIONS.has(extname(path).toLowerCase())
+    ) {
+      const original = readFileSync(path, "utf-8");
+      const redacted = redactSecrets(original, secrets);
+      if (redacted !== original) writeFileSync(path, redacted);
+    }
+  }
+}
 
 export const junitTestCaseSchema = z.object({
   name: z.string(),

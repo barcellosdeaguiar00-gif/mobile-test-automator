@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HoverflyController } from "./hoverfly.js";
+import { HoverflyController, isVulnerableHoverflyVersion } from "./hoverfly.js";
 
 function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "hoverfly-test-"));
@@ -101,6 +101,7 @@ test("start() polls /api/health until ok and stop() terminates the process", asy
       adminPort: 9876,
       startupTimeoutMs: 2000,
       fetchImpl: async (url) => {
+        if (String(url).endsWith("/version")) return new Response('{"version":"v1.12.18"}');
         assert.equal(String(url), "http://localhost:9876/api/health");
         healthChecks++;
         if (healthChecks < 2) {
@@ -114,6 +115,25 @@ test("start() polls /api/health until ok and stop() terminates the process", asy
     assert.ok(healthChecks >= 2);
     await controller.stop();
   });
+});
+
+test("start() refuses vulnerable Hoverfly versions", async () => {
+  await withTempDir(async (dir) => {
+    const controller = new HoverflyController({
+      binary: makeFakeBinary(dir, "#!/bin/sh\nsleep 10\n"),
+      fetchImpl: async () => new Response('{"version":"v1.10.2"}'),
+    });
+    await assert.rejects(() => controller.start(), /Refusing to run Hoverfly.*v1\.10\.2/);
+  });
+});
+
+test("isVulnerableHoverflyVersion compares against the minimum safe release", () => {
+  for (const v of ["v1.10.2", "1.12.16", "0.99.99"]) assert.equal(isVulnerableHoverflyVersion(v), true, v);
+  for (const v of ["v1.12.17", "v1.12.18", "1.13.0", "2.0.0"]) assert.equal(isVulnerableHoverflyVersion(v), false, v);
+});
+
+test("HoverflyController requires the CA certificate and key together", () => {
+  assert.throws(() => new HoverflyController({ caCertPath: "ca.pem" }), /both the certificate and the key/);
 });
 
 test("start() rejects immediately when binary exits non-zero", async () => {

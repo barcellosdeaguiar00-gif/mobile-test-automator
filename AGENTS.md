@@ -29,6 +29,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `src/action-entry.ts`, `src/action-bundle.test.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`, bundled standalone via `esbuild` to `dist/action-entry.cjs` (verified without `node_modules`). |
 | `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
 | `.github/workflows/e2e-selftest.yml`, `.github/e2e/smoke.yaml` | Runs the reusable workflow on real runners against the OS Settings apps when the workflow or its script changes. |
+| `scripts/install-tools.sh`, `scripts/load-e2e-env.sh` | Pinned + checksummed Maestro/Hoverfly install (bump version and SHA-256 together) and `e2e-env` secret loading for the reusable workflow. |
 | `scripts/android-e2e.sh` | Bash body of the Android emulator step (the emulator action runs each `script:` line in a separate `sh`). |
 | `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |
 | `docs/architecture.md` | Layer diagram & distribution model (adopters install CLI/Action, never clone this repo). |
@@ -39,7 +40,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 
 ## Non-Negotiable Architectural Invariants
 1. **Execution order in `run()`**: `preflight` MUST run BEFORE Hoverfly starts and BEFORE Android proxy is configured, so authentication hits the real backend directly.
-2. **Never log secrets**: Never print captured session tokens or interpolated credential values to stdout/stderr.
+2. **Never log secrets**: Never print captured session tokens or interpolated credential values to stdout/stderr, and redact them from every artifact `run()` leaves behind (JUnit and debug files included).
 3. **Never fabricate tokens**: Sessions must always come from real backend authentication (`api` or `ui`).
 4. **No silent runtime self-healing**: AI only generates YAML offline (for human PR review) and triages failures asynchronously after deterministic test runs.
 5. **Testability without network/binaries**: All external tools (`fetch`, `adb`, `xcrun`, `openssl`, `maestro`, `hoverfly`) must remain injectable so `npm test` runs fast and deterministically in offline sandboxes.

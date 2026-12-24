@@ -264,6 +264,29 @@ export async function clearAndroidProxy(options: {
   );
 }
 
+type ProxyEndpoint = { host: string; port: string };
+/** Proxy settings that were enabled before the run, so they can be restored. */
+export type MacProxyState = { web?: ProxyEndpoint; secure?: ProxyEndpoint };
+
+async function readMacProxy(
+  exec: CommandExecutor,
+  flag: "-getwebproxy" | "-getsecurewebproxy",
+  networkService: string,
+  own: ProxyEndpoint,
+): Promise<ProxyEndpoint | undefined> {
+  const { stdout } = await execOrThrow(
+    exec,
+    "networksetup",
+    [flag, networkService],
+    "Read macOS proxy",
+  );
+  const host = /^Server: *(\S+)/m.exec(stdout)?.[1];
+  const port = /^Port: *(\d+)/m.exec(stdout)?.[1];
+  if (!/^Enabled: *Yes/m.test(stdout) || !host || !port) return undefined;
+  // Our own endpoint is a leftover from a killed run, not a setting to restore.
+  return host === own.host && port === own.port ? undefined : { host, port };
+}
+
 /**
  * iOS Simulator shares the host macOS network stack, so there is no per-device
  * proxy setting like Android's `settings put global http_proxy` — the proxy has
@@ -274,7 +297,7 @@ export async function setMacProxy(options: {
   port: number;
   networkService?: string;
   exec?: CommandExecutor;
-}): Promise<void> {
+}): Promise<MacProxyState> {
   const exec = options.exec ?? defaultExec;
   const host = options.host ?? "127.0.0.1";
   const networkService = options.networkService ?? "Wi-Fi";
@@ -284,38 +307,60 @@ export async function setMacProxy(options: {
   if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
     throw new Error(`Invalid macOS proxy port "${options.port}"`);
   }
-  await execOrThrow(
-    exec,
-    "networksetup",
-    ["-setwebproxy", networkService, host, String(options.port)],
-    "Set macOS HTTP proxy",
-  );
-  await execOrThrow(
-    exec,
-    "networksetup",
-    ["-setsecurewebproxy", networkService, host, String(options.port)],
-    "Set macOS HTTPS proxy",
-  );
+  const own = { host, port: String(options.port) };
+  const previous: MacProxyState = {
+    web: await readMacProxy(exec, "-getwebproxy", networkService, own),
+    secure: await readMacProxy(exec, "-getsecurewebproxy", networkService, own),
+  };
+  try {
+    await execOrThrow(
+      exec,
+      "networksetup",
+      ["-setwebproxy", networkService, host, own.port],
+      "Set macOS HTTP proxy",
+    );
+    await execOrThrow(
+      exec,
+      "networksetup",
+      ["-setsecurewebproxy", networkService, host, own.port],
+      "Set macOS HTTPS proxy",
+    );
+  } catch (err) {
+    await clearMacProxy({ networkService, previous, exec });
+    throw err;
+  }
+  return previous;
 }
 
+/** Restores `previous` when given; otherwise turns the proxy off. */
 export async function clearMacProxy(options: {
   networkService?: string;
+  previous?: MacProxyState;
   exec?: CommandExecutor;
 } = {}): Promise<void> {
   const exec = options.exec ?? defaultExec;
   const networkService = options.networkService ?? "Wi-Fi";
-  await execOrThrow(
-    exec,
-    "networksetup",
-    ["-setwebproxystate", networkService, "off"],
-    "Clear macOS HTTP proxy",
-  );
-  await execOrThrow(
-    exec,
-    "networksetup",
-    ["-setsecurewebproxystate", networkService, "off"],
-    "Clear macOS HTTPS proxy",
-  );
+  const { web, secure } = options.previous ?? {};
+  const results = await Promise.allSettled([
+    execOrThrow(
+      exec,
+      "networksetup",
+      web
+        ? ["-setwebproxy", networkService, web.host, web.port]
+        : ["-setwebproxystate", networkService, "off"],
+      "Clear macOS HTTP proxy",
+    ),
+    execOrThrow(
+      exec,
+      "networksetup",
+      secure
+        ? ["-setsecurewebproxy", networkService, secure.host, secure.port]
+        : ["-setsecurewebproxystate", networkService, "off"],
+      "Clear macOS HTTPS proxy",
+    ),
+  ]);
+  const failed = results.find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 const DEFAULT_LOG_MAX_LINES = 400;

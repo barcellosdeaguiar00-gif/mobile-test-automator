@@ -234,6 +234,68 @@ test("run() configures macOS proxy for --platform ios AFTER preflight and clears
   });
 });
 
+test("run() restores the previous macOS proxy and warns when cleanup fails", async () => {
+  const previous = { web: { host: "corp.proxy", port: "3128" } };
+  let restored: unknown;
+  await withTempDir(async (dir) => {
+    const reportJsonPath = join(dir, "report.json");
+    await run(
+      "flows/checkout.yaml",
+      { platform: "ios", iosProxy: true, reportJsonPath, quiet: true },
+      {
+        createHoverfly: () => ({
+          proxyPort: 8500,
+          start: async () => {},
+          loadSimulationFile: async () => {},
+          stop: async () => {},
+        }),
+        setMacProxyFn: async () => previous,
+        clearMacProxyFn: async (opts) => {
+          restored = opts?.previous;
+          throw new Error("not authorized");
+        },
+        runMaestroFn: async () => ({ passed: true, exitCode: 0, stdout: "", stderr: "" }),
+      },
+    );
+    assert.deepEqual(restored, previous);
+    assert.match(readFileSync(reportJsonPath, "utf-8"), /proxy-clear --platform ios.*not authorized/);
+  });
+});
+
+test("run() redacts the session token from JUnit, debug files and truncated output", async () => {
+  await withTempDir(async (dir) => {
+    const token = "tok&en-SESSION-1234567890";
+    const configPath = join(dir, "config.json");
+    writeConfig(
+      { preflight: { login: { mode: "api", endpoint: "https://a.example", tokenPath: "t" } } },
+      configPath,
+    );
+    const junitOutput = join(dir, "junit.xml");
+    const debugOutput = join(dir, "debug");
+    const reportJsonPath = join(dir, "report.json");
+    await run(
+      "flows/checkout.yaml",
+      { configPath, skipHoverfly: true, junitOutput, debugOutput, reportJsonPath, quiet: true },
+      {
+        runPreflightFn: async () => ({ mode: "api", token, env: { PREFLIGHT_TOKEN: token } }),
+        runMaestroFn: async () => {
+          mkdirSync(join(debugOutput, ".maestro"), { recursive: true });
+          writeFileSync(join(debugOutput, ".maestro", "maestro.log"), `env ${token}`);
+          writeFileSync(
+            junitOutput,
+            '<testsuites><testsuite><testcase name="a"><failure>tok&amp;en-SESSION-1234567890</failure></testcase></testsuite></testsuites>',
+          );
+          // The token straddles the start of the 6000-char tail kept in the report.
+          return { passed: false, exitCode: 1, stdout: token + "x".repeat(5925), stderr: "" };
+        },
+      },
+    );
+    for (const file of [junitOutput, join(debugOutput, ".maestro", "maestro.log"), reportJsonPath]) {
+      assert.doesNotMatch(readFileSync(file, "utf-8"), /SESSION|1234567890/, file);
+    }
+  });
+});
+
 test("run() does not configure macOS proxy for --platform android even if iosProxy is set", async () => {
   await withTempDir(async (dir) => {
     const configPath = join(dir, "config.json");
@@ -377,7 +439,6 @@ test("generateCommand() flows config.ai and preflight.login.envVar through when 
           provider: "openai",
           model: "gpt-4o-mini",
           apiKeyEnv: "CUSTOM_OPENAI_KEY",
-          baseUrl: "https://llm.internal.example",
         },
       },
       configPath,
@@ -423,7 +484,7 @@ test("generateCommand() flows config.ai and preflight.login.envVar through when 
       provider: "openai",
       model: "gpt-4o-mini",
       apiKeyEnv: "CUSTOM_OPENAI_KEY",
-      baseUrl: "https://llm.internal.example",
+      baseUrl: undefined,
     });
     assert.deepEqual(capturedGenerateOpts, {
       appId: "com.example.app",
@@ -458,7 +519,6 @@ test("generateCommand() lets CLI overrides take precedence over config", async (
           provider: "openai",
           model: "gpt-4o",
           apiKeyEnv: "CONFIG_KEY",
-          baseUrl: "https://config.example.com",
         },
       },
       configPath,
@@ -551,7 +611,6 @@ test("triageCommand() merges config.ai, applies CLI overrides, and propagates re
           provider: "anthropic",
           model: "claude-sonnet-4-20250514",
           apiKeyEnv: "CONFIG_ANTHROPIC_KEY",
-          baseUrl: "https://anthropic.internal",
         },
       },
       configPath,
@@ -613,7 +672,7 @@ test("triageCommand() merges config.ai, applies CLI overrides, and propagates re
       provider: "openai",
       model: "gpt-4o",
       apiKeyEnv: "CONFIG_ANTHROPIC_KEY",
-      baseUrl: "https://anthropic.internal",
+      baseUrl: undefined,
     });
     assert.deepEqual(capturedTriageOpts, {
       flowPath: "flows/checkout.yaml",

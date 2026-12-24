@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { constants } from "node:os";
 import { Command } from "commander";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -23,6 +24,7 @@ import {
   clearMacProxy,
   setAndroidProxy,
   setMacProxy,
+  type MacProxyState,
   trustCaCert,
   type Platform,
 } from "./device.js";
@@ -47,6 +49,7 @@ import {
   createTailExcerpt,
   executionReportSchema,
   readJunitReport,
+  redactArtifactFiles,
   redactExecutionReport,
   writeExecutionReport,
   type ExecutionReport,
@@ -69,6 +72,8 @@ export interface RunOptions {
   androidProxy?: boolean;
   iosProxy?: boolean;
   iosNetworkService?: string;
+  hoverflyCertPath?: string;
+  hoverflyKeyPath?: string;
   reportPath?: string;
   reportJsonPath?: string;
   triageOnFailure?: boolean;
@@ -95,7 +100,9 @@ export interface RunDependencies {
   preflightDeps?: PreflightDependencies;
   setAndroidProxyFn?: typeof setAndroidProxy;
   clearAndroidProxyFn?: typeof clearAndroidProxy;
-  setMacProxyFn?: typeof setMacProxy;
+  setMacProxyFn?: (
+    ...args: Parameters<typeof setMacProxy>
+  ) => Promise<MacProxyState | void>;
   clearMacProxyFn?: typeof clearMacProxy;
   captureDeviceLogsFn?: typeof captureDeviceLogs;
   createProvider?: typeof createProviderFromConfig;
@@ -188,7 +195,7 @@ function createConfiguredAiProvider(
     provider: providerOverride ?? config.ai?.provider,
     model: options.model ?? config.ai?.model,
     apiKeyEnv: options.apiKeyEnv ?? config.ai?.apiKeyEnv,
-    baseUrl: options.baseUrl ?? config.ai?.baseUrl,
+    baseUrl: options.baseUrl,
     ...(options.env !== undefined ? { env: options.env } : {}),
   });
 }
@@ -398,7 +405,15 @@ export async function run(
       | Pick<HoverflyController, "start" | "stop" | "loadSimulationFile" | "proxyPort">
       | undefined;
     let proxyConfigured: "android" | "mac" | undefined;
+    let previousMacProxy: MacProxyState | undefined;
     let cleanedUp = false;
+
+    // Warn instead of throwing so Hoverfly still stops.
+    const warnProxyLeftOn = (platform: Platform, err: unknown): void => {
+      const message = `Failed to clear the ${platform === "ios" ? "macOS" : "Android"} proxy; run "mobile-test-automator device proxy-clear --platform ${platform}": ${getErrorMessage(err)}`;
+      warnings.push(message);
+      if (!options.quiet) process.stderr.write(`Warning: ${message}\n`);
+    };
 
     const cleanup = async (): Promise<void> => {
       if (cleanedUp) return;
@@ -407,15 +422,18 @@ export async function run(
         const clearProxyFn = deps.clearAndroidProxyFn ?? clearAndroidProxy;
         try {
           await clearProxyFn({ device: options.device });
-        } catch {
-          // Best-effort cleanup so Hoverfly still stops.
+        } catch (err) {
+          warnProxyLeftOn("android", err);
         }
       } else if (proxyConfigured === "mac") {
         const clearProxyFn = deps.clearMacProxyFn ?? clearMacProxy;
         try {
-          await clearProxyFn({ networkService: options.iosNetworkService ?? config.hoverfly?.iosNetworkService });
-        } catch {
-          // Best-effort cleanup so Hoverfly still stops.
+          await clearProxyFn({
+            networkService: options.iosNetworkService ?? config.hoverfly?.iosNetworkService,
+            ...(previousMacProxy ? { previous: previousMacProxy } : {}),
+          });
+        } catch (err) {
+          warnProxyLeftOn("ios", err);
         }
       }
       if (hoverfly) {
@@ -425,11 +443,12 @@ export async function run(
 
     const onSignal = (signal: NodeJS.Signals): void => {
       void cleanup().finally(() => {
-        process.exitCode = signal === "SIGINT" ? 130 : 143;
+        process.exitCode = 128 + constants.signals[signal];
       });
     };
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
+    // `on`, not `once`: a second Ctrl-C must not kill the process mid-cleanup.
+    const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+    for (const signal of signals) process.on(signal, onSignal);
 
     try {
       if (hoverflyEnabled) {
@@ -438,6 +457,8 @@ export async function run(
         hoverfly = createHoverfly({
           proxyPort: config.hoverfly?.proxyPort,
           adminPort: config.hoverfly?.adminPort,
+          caCertPath: options.hoverflyCertPath ?? config.hoverfly?.caCertPath,
+          caKeyPath: options.hoverflyKeyPath ?? config.hoverfly?.caKeyPath,
         });
         await hoverfly.start();
       }
@@ -448,14 +469,15 @@ export async function run(
 
       if (hoverfly && manageAndroidProxy) {
         const setProxyFn = deps.setAndroidProxyFn ?? setAndroidProxy;
-        await setProxyFn({ port: hoverfly.proxyPort, device: options.device });
         proxyConfigured = "android";
+        await setProxyFn({ port: hoverfly.proxyPort, device: options.device });
       } else if (hoverfly && manageMacProxy) {
         const setProxyFn = deps.setMacProxyFn ?? setMacProxy;
-        await setProxyFn({
+        // setMacProxy rolls itself back on failure, so it only needs cleanup once it succeeds.
+        previousMacProxy = (await setProxyFn({
           port: hoverfly.proxyPort,
           networkService: options.iosNetworkService ?? config.hoverfly?.iosNetworkService,
-        });
+        })) ?? undefined;
         proxyConfigured = "mac";
       }
 
@@ -508,9 +530,8 @@ export async function run(
         console.log(maestroResult.passed ? "PASS" : "FAIL");
       }
     } finally {
-      process.off("SIGINT", onSignal);
-      process.off("SIGTERM", onSignal);
       await cleanup();
+      for (const signal of signals) process.off(signal, onSignal);
     }
   } catch (err) {
     orchestrationError = err;
@@ -524,6 +545,22 @@ export async function run(
     options.junitOutput && existsSync(options.junitOutput)
       ? options.junitOutput
       : undefined;
+  const existingDebugDir =
+    options.debugOutput && existsSync(options.debugOutput)
+      ? options.debugOutput
+      : undefined;
+  try {
+    redactArtifactFiles(
+      [existingJunitPath, existingDebugDir].filter((p) => p !== undefined),
+      dedupedSecrets,
+      startedAt,
+    );
+  } catch (err) {
+    warnings.push(
+      `Failed to redact test artifacts; review them before sharing: ${redactSecrets(getErrorMessage(err), dedupedSecrets)}`,
+    );
+  }
+
   let junit: JunitTestSummary | undefined;
   if (existingJunitPath) {
     try {
@@ -535,10 +572,6 @@ export async function run(
     }
   }
 
-  const existingDebugDir =
-    options.debugOutput && existsSync(options.debugOutput)
-      ? options.debugOutput
-      : undefined;
   let screenshots: string[] = [];
   let textLogs: string[] = [];
   if (existingDebugDir) {
@@ -595,8 +628,12 @@ export async function run(
 
   let maestroReport: ExecutionReport["maestro"];
   if (maestroResult) {
-    const stdoutExcerpt = createTailExcerpt(maestroResult.stdout);
-    const stderrExcerpt = createTailExcerpt(maestroResult.stderr);
+    const stdoutExcerpt = createTailExcerpt(
+      redactSecrets(maestroResult.stdout, dedupedSecrets),
+    );
+    const stderrExcerpt = createTailExcerpt(
+      redactSecrets(maestroResult.stderr, dedupedSecrets),
+    );
     maestroReport = {
       exitCode: maestroResult.exitCode,
       ...(stdoutExcerpt !== undefined ? { stdoutExcerpt } : {}),
@@ -921,6 +958,8 @@ export function buildProgram(): Command {
     .option("--android-proxy", "Route Android emulator HTTP proxy through Hoverfly after preflight")
     .option("--ios-proxy", "Route the host macOS proxy (used by the iOS Simulator) through Hoverfly after preflight")
     .option("--ios-network-service <name>", "macOS network service to configure for --ios-proxy (default: Wi-Fi)")
+    .option("--hoverfly-cert <path>", "CA certificate (PEM) Hoverfly uses to sign intercepted HTTPS")
+    .option("--hoverfly-key <path>", "Private key for --hoverfly-cert")
     .option("--no-hoverfly", "Skip starting Hoverfly proxy")
     .option("--no-preflight", "Skip preflight login step")
     .option("--report <path>", "Write Markdown execution report (generated on pass, fail, and error)")
@@ -948,6 +987,8 @@ export function buildProgram(): Command {
           androidProxy?: boolean;
           iosProxy?: boolean;
           iosNetworkService?: string;
+          hoverflyCert?: string;
+          hoverflyKey?: string;
           hoverfly: boolean;
           preflight: boolean;
           report?: string;
@@ -979,6 +1020,8 @@ export function buildProgram(): Command {
           androidProxy: opts.androidProxy,
           iosProxy: opts.iosProxy,
           iosNetworkService: opts.iosNetworkService,
+          hoverflyCertPath: opts.hoverflyCert,
+          hoverflyKeyPath: opts.hoverflyKey,
           skipHoverfly: !opts.hoverfly,
           skipPreflight: !opts.preflight,
           reportPath: opts.report,

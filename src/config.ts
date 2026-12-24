@@ -44,13 +44,18 @@ const hoverflySchema = z.object({
   androidProxy: z.boolean().optional(),
   iosProxy: z.boolean().optional(),
   iosNetworkService: z.string().min(1).optional(),
+  caCertPath: z.string().min(1).optional(),
+  caKeyPath: z.string().min(1).optional(),
 });
 
 const aiSchema = z.object({
   provider: z.enum(["anthropic", "openai"]).optional(),
   model: z.string().min(1).optional(),
   apiKeyEnv: z.string().min(1).optional(),
-  baseUrl: z.string().min(1).optional(),
+  /** Rejected on purpose: a repo-supplied config must not choose where API keys are sent. */
+  baseUrl: z
+    .never({ error: "not allowed in the config file; pass --base-url (generate/triage) or --ai-base-url (run)" })
+    .optional(),
 });
 
 export const configSchema = z.object({

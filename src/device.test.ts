@@ -196,6 +196,8 @@ test("setMacProxy and clearMacProxy invoke networksetup for the Wi-Fi service by
   await clearMacProxy({ exec });
 
   assert.deepEqual(calls, [
+    { binary: "networksetup", args: ["-getwebproxy", "Wi-Fi"] },
+    { binary: "networksetup", args: ["-getsecurewebproxy", "Wi-Fi"] },
     { binary: "networksetup", args: ["-setwebproxy", "Wi-Fi", "127.0.0.1", "8500"] },
     { binary: "networksetup", args: ["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "8500"] },
     { binary: "networksetup", args: ["-setwebproxystate", "Wi-Fi", "off"] },
@@ -217,9 +219,34 @@ test("setMacProxy honors a custom network service", async () => {
   await setMacProxy({ port: 8500, networkService: "Ethernet", exec });
 
   assert.deepEqual(calls, [
+    { binary: "networksetup", args: ["-getwebproxy", "Ethernet"] },
+    { binary: "networksetup", args: ["-getsecurewebproxy", "Ethernet"] },
     { binary: "networksetup", args: ["-setwebproxy", "Ethernet", "127.0.0.1", "8500"] },
     { binary: "networksetup", args: ["-setsecurewebproxy", "Ethernet", "127.0.0.1", "8500"] },
   ]);
+});
+
+test("setMacProxy restores the previous proxy when it fails halfway", async () => {
+  const { calls, exec } = recordingExec((_binary, args) => {
+    const stdout =
+      args[0] === "-getwebproxy" ? "Enabled: Yes\nServer: corp.proxy\nPort: 3128\n" : "Enabled: No\n";
+    const failed = args[0] === "-setsecurewebproxy";
+    return { exitCode: failed ? 1 : 0, stdout, stderr: failed ? "denied" : "" };
+  });
+  await assert.rejects(() => setMacProxy({ port: 8500, exec }), /denied/);
+  assert.deepEqual(calls.slice(-2).map((c) => c.args), [
+    ["-setwebproxy", "Wi-Fi", "corp.proxy", "3128"],
+    ["-setsecurewebproxystate", "Wi-Fi", "off"],
+  ]);
+});
+
+test("setMacProxy does not treat its own leftover endpoint as a previous proxy", async () => {
+  const { exec } = recordingExec(() => ({
+    exitCode: 0,
+    stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 8500\n",
+    stderr: "",
+  }));
+  assert.deepEqual(await setMacProxy({ port: 8500, exec }), { web: undefined, secure: undefined });
 });
 
 test("captureDeviceLogs runs adb logcat with device and writes nested output file", async () => {

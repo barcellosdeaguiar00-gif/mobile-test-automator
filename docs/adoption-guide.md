@@ -14,7 +14,7 @@ O `mobile-test-automator` orquestra testes E2E mobile com **execução 100% dete
 2. **Runtime 100% determinístico:** durante `mobile-test-automator run`, nenhuma IA toma decisões ou altera flows em tempo de execução. A camada de IA atua apenas em **dois momentos fora do loop crítico**:
    - **Geração offline (`generate`):** gera YAML Maestro para revisão humana via Pull Request.
    - **Triagem assíncrona pós-falha (`triage` ou `--triage-on-failure`):** analisa artefatos após a falha (sempre em modo **somente leitura** nos arquivos `.yaml` do flow) para classificar `broken_selector`, `real_regression`, `environment_flaky` ou `unknown`.
-3. **Nenhum segredo em logs ou relatórios:** valores referenciados via `${ENV_VAR}`, tokens capturados no pre-flight e chaves de API de IA são automaticamente redigidos como `[REDACTED]` em stdout/stderr, `device.log`, `e2e-report.md`, `e2e-report.json` e `$GITHUB_STEP_SUMMARY`.
+3. **Redação de segredos:** valores referenciados via `${ENV_VAR}`, tokens capturados no pre-flight e chaves de API de IA são substituídos por `[REDACTED]` em stdout/stderr, `device.log`, relatórios, `$GITHUB_STEP_SUMMARY`, JUnit XML e arquivos de texto do `--debug-output`. **Screenshots não são redigidos**, nem os logs que o Maestro grava em `~/.maestro` quando `--debug-output` não é usado.
 
 ### Checklist de prontidão do app adotante (5 itens)
 
@@ -101,21 +101,21 @@ Para usar um checkout local em vez de uma tag publicada:
 
 ### Cenário B — Instalação pelo GitHub (tag de release)
 
-> O npm 12 bloqueia dependências git por padrão, daí o `--allow-git=all`. O aviso `install scripts blocked` pode ser ignorado: o pacote já chega compilado.
+> O npm 12 bloqueia dependências git por padrão; `--allow-git=root` libera só a que você pediu. O aviso `install scripts blocked` pode ser ignorado: o npm já compila o pacote ao baixá-lo do Git.
 
 - **Repositório com `package.json`:**
 
   ```bash
-  npm install --save-dev --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+  npm install --save-dev --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1
   npx mobile-test-automator doctor
   ```
 
 - **Repositório nativo sem `package.json`:**
 
   ```bash
-  npx --yes --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1 doctor --platform android
+  npx --yes --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1 doctor --platform android
   # ou instalação global pontual em ambiente local/CI:
-  npm install -g --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+  npm install -g --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1
   mobile-test-automator --help
   ```
 
@@ -247,10 +247,12 @@ Use quando não existir endpoint direto de autenticação ou o login depender de
 | `hoverfly.adminPort` | `number` (1–65535) | Não (`8888` padrão) | Porta da API admin do Hoverfly |
 | `hoverfly.simulationPath` | `string` | Não | Caminho padrão para o JSON de simulação Hoverfly |
 | `hoverfly.androidProxy` | `boolean` | Não | Configura proxy global no Android após o pre-flight |
+| `hoverfly.caCertPath` / `hoverfly.caKeyPath` | `string` | Não | CA própria usada pelo Hoverfly para interceptar HTTPS (informe os dois; ou `--hoverfly-cert`/`--hoverfly-key`) |
 | `ai.provider` | `"anthropic"` \| `"openai"` | Não | Provedor LLM padrão para `generate`, `triage` e `--triage-on-failure` |
 | `ai.model` | `string` | Não | Modelo LLM (padrão interno: `claude-sonnet-4-20250514` / `gpt-4o`) |
 | `ai.apiKeyEnv` | `string` | Não | Nome da env var da chave (padrão: `ANTHROPIC_API_KEY` ou `OPENAI_API_KEY`) |
-| `ai.baseUrl` | `string` | Não | URL base customizada da API LLM (ex.: gateway/proxy interno) |
+
+> **A config é código confiável.** Ela decide para onde o pre-flight envia as variáveis `${ENV_VAR}`. Não rode a CLI com secrets sobre a config de um PR de terceiros (por exemplo, em `pull_request_target`). A URL base da IA não é aceita no arquivo: use `--base-url` ou `--ai-base-url`.
 
 ### Passo 3: Criar flows Maestro e simulações Hoverfly
 
@@ -338,7 +340,7 @@ Baseado em [`examples/hoverfly-simulation.json`](../examples/hoverfly-simulation
   },
   "meta": {
     "schemaVersion": "v5",
-    "hoverflyVersion": "v1.10.0",
+    "hoverflyVersion": "v1.12.18",
     "timeExported": "2026-11-28T00:00:00Z"
   }
 }
@@ -346,17 +348,21 @@ Baseado em [`examples/hoverfly-simulation.json`](../examples/hoverfly-simulation
 
 ### Passo 4: Certificado CA do Hoverfly (HTTPS)
 
-O orquestrador (`HoverflyController`) inicia o processo com `hoverfly -spy -pp <proxyPort> -ap <adminPort>`, utilizando o certificado CA padrão do Hoverfly. Para que o app confie no proxy HTTPS do Hoverfly:
+Para interceptar HTTPS, gere uma CA **própria**. Não confie na CA padrão do Hoverfly: a chave privada dela é pública, e quem estiver na mesma rede poderia interceptar o tráfego de um dispositivo que confie nela.
 
-1. **Obter o certificado CA raiz padrão do Hoverfly (`cert.pem`):**
+1. **Gerar a CA (não commite a chave):**
 
    ```bash
-   mkdir -p e2e/certs
-   curl -fsSL https://raw.githubusercontent.com/SpectoLabs/hoverfly/master/core/cert.pem \
-     -o e2e/certs/hoverfly-ca.pem
+   mkdir -p e2e/certs && echo "e2e/certs/" >> .gitignore
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+     -subj "/CN=mobile-test-automator local CA" \
+     -addext "basicConstraints=critical,CA:TRUE" \
+     -keyout e2e/certs/hoverfly-ca.key -out e2e/certs/hoverfly-ca.pem
    ```
 
-   *(Nota: o binário também oferece `hoverfly -generate-ca-cert` para gerar um par `cert.pem`/`key.pem` customizado, embora o `HoverflyController` atual inicie o Hoverfly com o CA padrão embutido.)*
+   Passe `--hoverfly-cert e2e/certs/hoverfly-ca.pem --hoverfly-key e2e/certs/hoverfly-ca.key` no `run`, ou defina `hoverfly.caCertPath` e `hoverfly.caKeyPath` na config. No workflow reutilizável, `trust-hoverfly-ca: true` faz tudo isso com uma CA descartável por job.
+
+   Se você já confiou na CA padrão em um Simulator, remova-a com `xcrun simctl keychain <UDID> reset`.
 
 2. **Confiar no certificado no dispositivo/simulador:**
 
@@ -450,6 +456,8 @@ mobile-test-automator triage \
 
 > **Pré-requisito de versão:** substitua `<org>` por `barcellosdeaguiar00-gif` e use uma tag de release posterior à `v0.1.0` (a `v1` atual ainda aponta para ela e o workflow dela não funciona).
 
+> **Fixe por SHA:** `@v1` é uma tag móvel. Para que ninguém possa trocar o código que recebe seus secrets, prefira o SHA completo do commit da release (`@<sha> # v0.2.0`) e deixe o Dependabot atualizá-lo.
+
 ### Opção 1 (Recomendada) — Workflow reutilizável de Camada 3 (`workflow_call`)
 
 O workflow reutilizável [`.github/workflows/mobile-e2e.yml`](../.github/workflows/mobile-e2e.yml) já orquestra dois jobs paralelos (**Android** em `ubuntu-latest` com KVM e **iOS** em `macos-15`) mais um job **report** que consolida os JUnit XMLs com `dorny/test-reporter@v1`.
@@ -508,12 +516,13 @@ jobs:
       checks: write
       contents: read
     uses: <org>/mobile-test-automator/.github/workflows/mobile-e2e.yml@v1
-    secrets: inherit
+    secrets:
+      # Um secret multilinha com uma variável KEY=VALUE por linha.
+      e2e-env: ${{ secrets.E2E_ENV }}
     with:
       flow-path: e2e/flows/smoke-flow.yaml
       config-path: mobile-test-automator.config.json
       simulation-path: e2e/mocks/hoverfly-simulation.json
-      hoverfly-version: "v1.10.2"
       android-apk-artifact: android-debug-apk
       android-apk-path: app-debug.apk
       android-api-level: "34"
@@ -521,7 +530,7 @@ jobs:
       ios-app-path: MyApp.app
       ios-simulator-device: "iPhone 16"
       xcode-version: "16.4"
-      hoverfly-ca-cert-path: e2e/certs/hoverfly-ca.pem
+      trust-hoverfly-ca: true
       run-android: true
       run-ios: true
       skip-hoverfly: false
@@ -543,7 +552,6 @@ jobs:
 | `flow-path` | `string` | Sim | — | Caminho do arquivo ou diretório de flows Maestro |
 | `config-path` | `string` | Não | `""` | Caminho para `mobile-test-automator.config.json` |
 | `simulation-path` | `string` | Não | `""` | Caminho opcional para JSON de simulação Hoverfly |
-| `hoverfly-version` | `string` | Não | `"v1.10.2"` | Versão fixada da release do Hoverfly |
 | `android-apk-artifact` | `string` | Não | `""` | Nome opcional do GitHub Actions artifact contendo o APK Android (baixado antes do passo do emulador) |
 | `android-apk-path` | `string` | Não | `""` | Caminho do APK debug/QA para `adb install -r` |
 | `android-api-level` | `string` | Não | `"34"` | API level do emulador Android |
@@ -551,7 +559,7 @@ jobs:
 | `ios-app-path` | `string` | Não | `""` | Caminho do bundle `.app` para `xcrun simctl install` |
 | `ios-simulator-device` | `string` | Não | `"iPhone 16"` | Nome do dispositivo Simulator a inicializar |
 | `xcode-version` | `string` | Não | `"16.4"` | Versão do Xcode no runner `macos-15` |
-| `hoverfly-ca-cert-path` | `string` | Não | `""` | Caminho opcional do PEM da CA do Hoverfly para confiar no device |
+| `trust-hoverfly-ca` | `boolean` | Não | `false` | Gera uma CA para o job, confia nela no device e a usa para interceptar HTTPS |
 | `run-android` | `boolean` | Não | `true` | Habilita/desabilita o job Android |
 | `run-ios` | `boolean` | Não | `true` | Habilita/desabilita o job iOS |
 | `skip-hoverfly` | `boolean` | Não | `false` | Pula inicialização do Hoverfly (e não configura `--android-proxy`) |
@@ -591,18 +599,27 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
         with:
           xcode-version: "16.4"
 
-      - name: Install Maestro CLI
+      - name: Install Maestro and Hoverfly (pinned, checksum-verified)
         run: |
-          curl -Ls "https://get.maestro.mobile.dev" | bash
-          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.13.0/maestro.zip -o maestro.zip
+          curl -fsSL https://github.com/SpectoLabs/hoverfly/releases/download/v1.12.18/hoverfly_bundle_OSX_arm64.zip -o hoverfly.zip
+          shasum -a 256 -c - <<'SUMS'
+          ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff  maestro.zip
+          fcf28c1fb9693ccb4f2b68060a10d248144314ae82e3e0734e9661e3c66cee26  hoverfly.zip
+          SUMS
+          unzip -q maestro.zip && unzip -q hoverfly.zip -d hoverfly hoverfly
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/hoverfly" >> "$GITHUB_PATH"
 
-      - name: Install Hoverfly
+      # Caminhos que hoverfly.caCertPath/caKeyPath devem usar na config.
+      - name: Generate Hoverfly CA for this job
         run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/SpectoLabs/hoverfly/releases/download/v1.10.2/hoverfly_bundle_OSX_arm64.zip" -o /tmp/hoverfly.zip
-          unzip -o /tmp/hoverfly.zip -d "$HOME/.local/bin" hoverfly hoverctl
-          chmod +x "$HOME/.local/bin/hoverfly" "$HOME/.local/bin/hoverctl"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p e2e/certs
+          openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=mobile-test-automator CI CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -keyout e2e/certs/hoverfly-ca.key -out e2e/certs/hoverfly-ca.pem
 
       - name: Boot iOS Simulator, install app and trust Hoverfly CA
         run: |
@@ -619,7 +636,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" MyApp.app
-          npx --yes --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1 device trust-cert \
+          npx --yes --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1 device trust-cert \
             --platform ios \
             --device "$UDID" \
             --cert e2e/certs/hoverfly-ca.pem
@@ -700,6 +717,8 @@ mobile-test-automator run e2e/flows/smoke-flow.yaml \
   --config mobile-test-automator.config.json \
   --platform android \
   --android-proxy \
+  --hoverfly-cert e2e/certs/hoverfly-ca.pem \
+  --hoverfly-key e2e/certs/hoverfly-ca.key \
   --junit reports/android-junit.xml \
   --debug-output reports/android-debug \
   --report reports/e2e-report.md \
@@ -756,7 +775,15 @@ Configure em **Settings → Secrets and variables → Actions** do repositório 
 | `OPENAI_API_KEY` | Opcional | Apenas se `triage-on-failure: true` (ou comandos `generate`/`triage`) com provedor `openai` |
 | Env var customizada (`ai.apiKeyEnv`, `--ai-api-key-env` no `run`, ou `--api-key-env` em `generate`/`triage`) | Opcional | Se você configurar outro nome de variável para a chave de API do provedor LLM |
 
-Ao invocar o workflow reutilizável de Camada 3, passe **`secrets: inherit`** para que essas secrets fiquem disponíveis nos jobs `android` e `ios`.
+Na Camada 3, reúna essas variáveis em um único secret multilinha (por exemplo `E2E_ENV`) e passe-o como `e2e-env`:
+
+```
+QA_USER_EMAIL=qa@example.com
+QA_USER_PASSWORD=...
+ANTHROPIC_API_KEY=...
+```
+
+O workflow recebe só o que estiver nele. Evite `secrets: inherit`, que entregaria todos os secrets do repositório. Use contas de QA descartáveis: PRs de forks não recebem secrets, mas qualquer pessoa pode baixar os artefatos de um repositório público, incluindo o APK/`.app` e os screenshots.
 
 ### Proteção e redação automática de segredos
 
@@ -811,4 +838,4 @@ Antes de considerar a integração concluída no repositório adotante, valide t
 - [ ] **5. Auditoria de zero segredos nos artefatos:**
   Conferir `reports/e2e-report.md`, `reports/e2e-report.json`, `reports/debug/device.log` e logs do terminal para garantir que tokens de sessão, senhas (`QA_USER_PASSWORD`, etc.) e chaves de IA não aparecem em texto claro (devem aparecer apenas como `[REDACTED]` caso mencionados em algum log).
 - [ ] **6. Workflow de CI configurado:**
-  `.github/workflows/mobile-e2e.yml` configurado com `secrets: inherit` (na Opção 1) ou `env:` explícito (na Opção 2) e artefatos de relatório publicados mesmo com `if: always()`.
+  `.github/workflows/mobile-e2e.yml` configurado com o secret `e2e-env` (na Opção 1) ou `env:` explícito (na Opção 2) e artefatos de relatório publicados mesmo com `if: always()`.

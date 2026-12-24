@@ -38,6 +38,12 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 - **Hoverfly** (`hoverfly`) no `PATH` — opcional se você rodar sem mocks usando `--no-hoverfly`
 - **Emulador Android** (`adb` conectado) **ou iOS Simulator** (`xcrun simctl` booted no macOS)
 
+Instale a ferramenta antes de usar os comandos `npx` abaixo. Sem isso, o `npx` procuraria o nome no registro do npm:
+
+```bash
+npm install --save-dev --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+```
+
 ### 1. Verificar o ambiente local (`doctor`)
 
 Valide binários, device/simulador ativo e (opcionalmente) configuração de IA antes da primeira rodada:
@@ -134,3 +140,7 @@ npx mobile-test-automator run examples/smoke-flow.yaml \
 ## Status
 
 Núcleo do orquestrador, Camada de IA e DX local implementados em `src/` (CLI com `doctor`, `init login`, `run`, `generate`, `triage`, `device trust-cert|proxy-set|proxy-clear`; `preflight` `api`/`ui`; wrappers de Maestro/Hoverfly; providers multimodais Anthropic/OpenAI sem SDKs extras; relatórios sempre ativos de execução `e2e-report.md` + `e2e-report.json` + `$GITHUB_STEP_SUMMARY` com parsing de JUnit XML, triagem automática pós-falha e captura de logs nativos de crash via `adb logcat`/`simctl log`; exemplos locais em `examples/`; GitHub Action standalone e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).
+
+## Licença
+
+[MIT](LICENSE)

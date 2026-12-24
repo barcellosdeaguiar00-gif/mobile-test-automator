@@ -1,6 +1,12 @@
 {
   "name": "mobile-test-automator",
   "version": "0.1.0",
+  "description": "Deterministic mobile E2E tests with Maestro, Hoverfly mocking and offline AI triage",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barcellosdeaguiar00-gif/mobile-test-automator.git"
+  },
   "type": "module",
   "bin": {
     "mobile-test-automator": "./dist/cli.js"
@@ -14,7 +20,7 @@
     "README.md"
   ],
   "scripts": {
-    "build:tsc": "tsc",
+    "build:tsc": "rm -rf dist && tsc",
     "build:action": "esbuild src/action-entry.ts --bundle --minify --platform=node --target=node20 --format=cjs --define:import.meta.url='\"\"' --outfile=dist/action-entry.cjs",
     "build": "npm run build:tsc && npm run build:action",
     "test": "node --test dist/*.test.js dist/ai/*.test.js",
