@@ -38,7 +38,6 @@ export interface LlmCompletionRequest {
   system?: string;
   messages: LlmMessage[];
   maxTokens?: number;
-  temperature?: number;
 }
 
 export interface LlmCompletionResponse {
@@ -76,11 +75,12 @@ export interface CreateProviderOptions {
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_ERROR_BODY_CHARS = 500;
-const DEFAULT_TIMEOUT_MS = 60_000;
-const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514";
+// Current models think before answering, which can take minutes on several screenshots.
+const DEFAULT_TIMEOUT_MS = 300_000;
+const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-6";
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-const DEFAULT_ANTHROPIC_MAX_TOKENS = 4096;
-const DEFAULT_OPENAI_MODEL = "gpt-4o";
+const DEFAULT_ANTHROPIC_MAX_TOKENS = 16_000;
+const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com";
 
 const EXTENSION_MEDIA_TYPE: Record<string, LlmImageMediaType> = {
@@ -157,6 +157,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function redactSecret(text: string, secret: string): string {
   if (!secret) return text;
   return text.replaceAll(secret, "[REDACTED]");
+}
+
+/** A cut-off or refused answer can still look like valid YAML/JSON, so it must not be used. */
+function assertComplete(providerLabel: string, stopReason: unknown, incomplete: string[]): void {
+  if (typeof stopReason === "string" && incomplete.includes(stopReason)) {
+    throw new Error(`${providerLabel} returned an incomplete response (${stopReason})`);
+  }
 }
 
 async function postJson<T extends Record<string, unknown>>(options: {
@@ -368,9 +375,6 @@ export function createAnthropicProvider(
       if (request.system) {
         body.system = request.system;
       }
-      if (request.temperature !== undefined) {
-        body.temperature = request.temperature;
-      }
 
       const data = await postJson<AnthropicResponseBody>({
         fetchImpl,
@@ -385,6 +389,11 @@ export function createAnthropicProvider(
         apiKey,
         providerLabel: "Anthropic",
       });
+      assertComplete("Anthropic", data.stop_reason, [
+        "max_tokens",
+        "model_context_window_exceeded",
+        "refusal",
+      ]);
 
       const blocks = Array.isArray(data?.content) ? data.content : [];
       const text = blocks
@@ -482,9 +491,6 @@ export function createOpenAiProvider(opts: ProviderClientOptions): LlmProvider {
       if (request.maxTokens !== undefined) {
         body.max_tokens = request.maxTokens;
       }
-      if (request.temperature !== undefined) {
-        body.temperature = request.temperature;
-      }
 
       const data = await postJson<OpenAiResponseBody>({
         fetchImpl,
@@ -502,6 +508,9 @@ export function createOpenAiProvider(opts: ProviderClientOptions): LlmProvider {
       const firstChoice = Array.isArray(data?.choices)
         ? data.choices[0]
         : undefined;
+      if (isPlainObject(firstChoice)) {
+        assertComplete("OpenAI", firstChoice.finish_reason, ["length", "content_filter"]);
+      }
       const messageObj =
         isPlainObject(firstChoice) && isPlainObject(firstChoice.message)
           ? firstChoice.message

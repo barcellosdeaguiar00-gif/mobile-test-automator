@@ -25,7 +25,7 @@ test("createAnthropicProvider formats text + image requests, headers, response, 
     capturedInit = init;
     return new Response(
       JSON.stringify({
-        model: "claude-sonnet-4-20250514",
+        model: "claude-sonnet-5-6",
         content: [
           { type: "thinking", text: "ignored" },
           { type: "text", text: "appId: com.example\n" },
@@ -48,11 +48,10 @@ test("createAnthropicProvider formats text + image requests, headers, response, 
   });
 
   assert.equal(provider.name, "anthropic");
-  assert.equal(provider.model, "claude-sonnet-4-20250514");
+  assert.equal(provider.model, "claude-sonnet-5-6");
 
   const result = await provider.complete({
     system: "Generate Maestro YAML.",
-    temperature: 0.2,
     maxTokens: 1024,
     messages: [
       {
@@ -79,9 +78,8 @@ test("createAnthropicProvider formats text + image requests, headers, response, 
     unknown
   >;
   assert.deepEqual(payload, {
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-5-6",
     max_tokens: 1024,
-    temperature: 0.2,
     system: "Generate Maestro YAML.",
     messages: [
       {
@@ -102,7 +100,7 @@ test("createAnthropicProvider formats text + image requests, headers, response, 
   });
 
   assert.equal(result.text, "appId: com.example\n- tapOn: login");
-  assert.equal(result.model, "claude-sonnet-4-20250514");
+  assert.equal(result.model, "claude-sonnet-5-6");
   assert.deepEqual(result.usage, { inputTokens: 120, outputTokens: 45 });
 });
 
@@ -155,7 +153,7 @@ test("createOpenAiProvider formats system, text + image_url, headers, response, 
     capturedInit = init;
     return new Response(
       JSON.stringify({
-        model: "gpt-4o-2024-08-06",
+        model: "gpt-6-luna-snapshot",
         choices: [
           {
             message: {
@@ -179,7 +177,7 @@ test("createOpenAiProvider formats system, text + image_url, headers, response, 
   });
 
   assert.equal(provider.name, "openai");
-  assert.equal(provider.model, "gpt-4o");
+  assert.equal(provider.model, "gpt-6-luna");
 
   const result = await provider.complete({
     system: "Triage mobile E2E failure.",
@@ -207,7 +205,7 @@ test("createOpenAiProvider formats system, text + image_url, headers, response, 
     unknown
   >;
   assert.deepEqual(payload, {
-    model: "gpt-4o",
+    model: "gpt-6-luna",
     messages: [
       { role: "system", content: "Triage mobile E2E failure." },
       {
@@ -224,7 +222,7 @@ test("createOpenAiProvider formats system, text + image_url, headers, response, 
   });
 
   assert.equal(result.text, "classification: selector_broken");
-  assert.equal(result.model, "gpt-4o-2024-08-06");
+  assert.equal(result.model, "gpt-6-luna-snapshot");
   assert.deepEqual(result.usage, { inputTokens: 210, outputTokens: 32 });
 });
 
@@ -264,6 +262,31 @@ test("createOpenAiProvider redacts API key on HTTP errors and rejects empty resp
       }),
     /empty response/i,
   );
+});
+
+test("providers reject truncated and refused answers instead of returning partial text", async () => {
+  const respond = (body: unknown) => async () => new Response(JSON.stringify(body));
+  const request = { messages: [{ role: "user" as const, content: "hello" }] };
+  const text = "appId: com.example\n---\n- launchApp";
+
+  for (const reason of ["max_tokens", "model_context_window_exceeded", "refusal"]) {
+    const provider = createAnthropicProvider({
+      apiKey: "k",
+      fetchImpl: respond({ stop_reason: reason, content: [{ type: "text", text }] }),
+    });
+    await assert.rejects(() => provider.complete(request), {
+      message: `Anthropic returned an incomplete response (${reason})`,
+    });
+  }
+  for (const reason of ["length", "content_filter"]) {
+    const provider = createOpenAiProvider({
+      apiKey: "k",
+      fetchImpl: respond({ choices: [{ finish_reason: reason, message: { content: text } }] }),
+    });
+    await assert.rejects(() => provider.complete(request), {
+      message: `OpenAI returned an incomplete response (${reason})`,
+    });
+  }
 });
 
 test("loadImageAsContentPart loads PNG and JPEG files as base64", () => {
@@ -332,7 +355,7 @@ test("createProviderFromConfig resolves defaults, custom apiKeyEnv, and errors o
     },
   });
   assert.equal(defaultAnthropic.name, "anthropic");
-  assert.equal(defaultAnthropic.model, "claude-sonnet-4-20250514");
+  assert.equal(defaultAnthropic.model, "claude-sonnet-5-6");
   assert.equal(
     (
       await defaultAnthropic.complete({

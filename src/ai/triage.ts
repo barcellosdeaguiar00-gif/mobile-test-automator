@@ -637,7 +637,6 @@ export async function triageFailure(
   const response = await provider.complete({
     system: buildSystemPrompt(),
     messages: [{ role: "user", content: parts }],
-    temperature: 0,
   });
 
   const jsonText = extractJsonBlock(response.text);

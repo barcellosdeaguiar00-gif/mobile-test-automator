@@ -374,7 +374,6 @@ export async function generateMaestroFlow(
     const response = await provider.complete({
       system,
       messages,
-      temperature: 0,
     });
 
     totalUsage = accumulateUsage(totalUsage, response.usage);

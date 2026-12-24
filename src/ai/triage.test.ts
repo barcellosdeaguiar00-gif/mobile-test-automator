@@ -212,7 +212,6 @@ test("triageFailure classifies broken_selector, sends multimodal parts, writes o
     assert.equal(requests.length, 1);
     const req = requests[0];
     assert.match(req.system ?? "", /ONLY a single valid JSON object/);
-    assert.equal(req.temperature, 0);
     const parts = req.messages[0].content as LlmContentPart[];
     assert.ok(Array.isArray(parts));
     assert.ok(parts.some((p) => p.type === "text" && p.text.includes("old_submit_btn")));

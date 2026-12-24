@@ -200,7 +200,6 @@ Ou criar/copiar `mobile-test-automator.config.json` na raiz do repositório adot
   },
   "ai": {
     "provider": "anthropic",
-    "model": "claude-sonnet-4-20250514",
     "apiKeyEnv": "ANTHROPIC_API_KEY"
   }
 }
@@ -249,7 +248,7 @@ Use quando não existir endpoint direto de autenticação ou o login depender de
 | `hoverfly.androidProxy` | `boolean` | Não | Configura proxy global no Android após o pre-flight |
 | `hoverfly.caCertPath` / `hoverfly.caKeyPath` | `string` | Não | CA própria usada pelo Hoverfly para interceptar HTTPS (informe os dois; ou `--hoverfly-cert`/`--hoverfly-key`) |
 | `ai.provider` | `"anthropic"` \| `"openai"` | Não | Provedor LLM padrão para `generate`, `triage` e `--triage-on-failure` |
-| `ai.model` | `string` | Não | Modelo LLM (padrão interno: `claude-sonnet-4-20250514` / `gpt-4o`) |
+| `ai.model` | `string` | Não | Modelo LLM (padrão interno: `claude-sonnet-5-6` / `gpt-6-luna`). Omita para acompanhar o padrão da ferramenta: modelos fixados deixam de funcionar quando o provedor os aposenta |
 | `ai.apiKeyEnv` | `string` | Não | Nome da env var da chave (padrão: `ANTHROPIC_API_KEY` ou `OPENAI_API_KEY`) |
 
 > **A config é código confiável.** Ela decide para onde o pre-flight envia as variáveis `${ENV_VAR}`. Não rode a CLI com secrets sobre a config de um PR de terceiros (por exemplo, em `pull_request_target`). A URL base da IA não é aceita no arquivo: use `--base-url` ou `--ai-base-url`.
@@ -671,7 +670,6 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           capture-device-logs: "true"
           step-summary: "true"
           ai-provider: anthropic
-          ai-model: claude-sonnet-4-20250514
 
       - name: Upload E2E Reports
         if: always()

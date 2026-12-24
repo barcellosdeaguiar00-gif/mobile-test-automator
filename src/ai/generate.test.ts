@@ -202,7 +202,6 @@ test("generateMaestroFlow handles screenshot, capped hierarchy, @story file, exa
 
     assert.equal(requests.length, 1);
     const req = requests[0];
-    assert.equal(req.temperature, 0);
     assert.match(req.system ?? "", /testTag/);
     assert.match(req.system ?? "", /accessibilityIdentifier/);
     assert.match(req.system ?? "", /\$\{PREFLIGHT_TOKEN\}/);
