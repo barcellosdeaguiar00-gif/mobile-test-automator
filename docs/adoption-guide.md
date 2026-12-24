@@ -101,19 +101,21 @@ Para usar um checkout local em vez de uma tag publicada:
 
 ### Cenário B — Instalação pelo GitHub (tag de release)
 
+> O npm 12 bloqueia dependências git por padrão, daí o `--allow-git=all`. O aviso `install scripts blocked` pode ser ignorado: o pacote já chega compilado.
+
 - **Repositório com `package.json`:**
 
   ```bash
-  npm install --save-dev github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+  npm install --save-dev --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1
   npx mobile-test-automator doctor
   ```
 
 - **Repositório nativo sem `package.json`:**
 
   ```bash
-  npx --yes github:barcellosdeaguiar00-gif/mobile-test-automator#v1 doctor --platform android
+  npx --yes --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1 doctor --platform android
   # ou instalação global pontual em ambiente local/CI:
-  npm install -g github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+  npm install -g --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1
   mobile-test-automator --help
   ```
 
@@ -617,7 +619,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" MyApp.app
-          npx --yes github:barcellosdeaguiar00-gif/mobile-test-automator#v1 device trust-cert \
+          npx --yes --allow-git=all github:barcellosdeaguiar00-gif/mobile-test-automator#v1 device trust-cert \
             --platform ios \
             --device "$UDID" \
             --cert e2e/certs/hoverfly-ca.pem

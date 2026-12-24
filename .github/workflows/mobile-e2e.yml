@@ -345,6 +345,9 @@ jobs:
       checks: write
       contents: read
     steps:
+      # test-reporter runs `git ls-files`, so it needs a checkout.
+      - uses: actions/checkout@v4
+
       - name: Download merged E2E reports
         uses: actions/download-artifact@v4
         with:
