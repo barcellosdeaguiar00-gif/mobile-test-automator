@@ -356,7 +356,7 @@ Para interceptar HTTPS, gere uma CA **própria**. Não confie na CA padrão do H
    mkdir -p e2e/certs && echo "e2e/certs/" >> .gitignore
    openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
      -subj "/CN=mobile-test-automator local CA" \
-     -addext "basicConstraints=critical,CA:TRUE" \
+     -config <(printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\n') \
      -keyout e2e/certs/hoverfly-ca.key -out e2e/certs/hoverfly-ca.pem
    ```
 
@@ -557,8 +557,9 @@ jobs:
 | `android-api-level` | `string` | Não | `"34"` | API level do emulador Android |
 | `ios-app-artifact` | `string` | Não | `""` | Nome opcional do GitHub Actions artifact contendo o bundle `.app` do iOS Simulator (baixado antes do passo do simulador) |
 | `ios-app-path` | `string` | Não | `""` | Caminho do bundle `.app` para `xcrun simctl install` |
+| `ios-runner` | `string` | Não | `"macos-15"` | Label do runner do job iOS. Use `macos-15-intel` se o GitHub não alocar runners arm64 |
 | `ios-simulator-device` | `string` | Não | `"iPhone 16"` | Nome do dispositivo Simulator a inicializar |
-| `xcode-version` | `string` | Não | `"16.4"` | Versão do Xcode no runner `macos-15` |
+| `xcode-version` | `string` | Não | `"16.4"` | Versão do Xcode no runner iOS |
 | `trust-hoverfly-ca` | `boolean` | Não | `false` | Gera uma CA para o job, confia nela no device e a usa para interceptar HTTPS |
 | `run-android` | `boolean` | Não | `true` | Habilita/desabilita o job Android |
 | `run-ios` | `boolean` | Não | `true` | Habilita/desabilita o job iOS |
@@ -618,7 +619,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
         run: |
           mkdir -p e2e/certs
           openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=mobile-test-automator CI CA" \
-            -addext "basicConstraints=critical,CA:TRUE" \
+            -config <(printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\n') \
             -keyout e2e/certs/hoverfly-ca.key -out e2e/certs/hoverfly-ca.pem
 
       - name: Boot iOS Simulator, install app and trust Hoverfly CA
@@ -678,6 +679,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
         uses: actions/upload-artifact@v4
         with:
           name: e2e-reports-ios
+          include-hidden-files: true # o Maestro grava em .maestro/
           path: |
             ${{ steps.e2e.outputs.report-path }}
             ${{ steps.e2e.outputs.report-json-path }}

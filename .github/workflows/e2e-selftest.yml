@@ -16,4 +16,5 @@ jobs:
       contents: read
     uses: ./.github/workflows/mobile-e2e.yml
     with:
+      ios-runner: macos-15-intel # arm64 runners are often not available to this repository
       flow-path: .github/e2e/smoke.yaml
