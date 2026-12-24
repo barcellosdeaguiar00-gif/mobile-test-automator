@@ -59,6 +59,19 @@ test("openDeepLink invokes adb shell am start on Android with POSIX-quoted URL",
   ]);
 });
 
+test("openDeepLink fails when no app handles the link even though adb exits 0", async () => {
+  const { exec } = recordingExec(() => ({
+    exitCode: 0,
+    stdout:
+      "Starting: Intent { act=android.intent.action.VIEW }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }\n",
+    stderr: "",
+  }));
+  await assert.rejects(
+    () => openDeepLink({ platform: "android", url: "myapp://login", exec }),
+    /deep link injection failed: Error: Activity not started/,
+  );
+});
+
 test("openDeepLink invokes xcrun simctl openurl on iOS defaulting to booted", async () => {
   const { calls, exec } = recordingExec();
   await openDeepLink({
@@ -102,55 +115,60 @@ test("trustCaCert installs root CA on iOS simulator keychain", async () => {
   }
 });
 
-test("trustCaCert hashes PEM with openssl and pushes to /system/etc/security/cacerts on Android", async () => {
+/** Fakes adb/openssl for an emulator; `uid` is what `id -u` reports after `adb root`. */
+async function trustOnAndroid(device: { uid: string; hasApexStore: boolean }) {
   const dir = mkdtempSync(join(tmpdir(), "mta-dev-test-"));
   const certPath = join(dir, "ca.pem");
   writeFileSync(certPath, "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n");
-
+  const { calls, exec } = recordingExec((binary, args) => {
+    if (binary === "openssl") return { exitCode: 0, stdout: "9a5ba575\n", stderr: "" };
+    if (args.includes("id")) return { exitCode: 0, stdout: `${device.uid}\n`, stderr: "" };
+    if (args.includes("test")) {
+      return { exitCode: device.hasApexStore ? 0 : 1, stdout: "", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  });
   try {
-    const { calls, exec } = recordingExec((binary) => {
-      if (binary === "openssl") {
-        return { exitCode: 0, stdout: "9a5ba575\n", stderr: "" };
-      }
-      return { exitCode: 0, stdout: "", stderr: "" };
-    });
-
-    const res = await trustCaCert({
+    const result = await trustCaCert({
       platform: "android",
       certPath,
       device: "emulator-5554",
       exec,
     });
-
-    assert.equal(res.platform, "android");
-    assert.equal(res.hash, "9a5ba575");
-    assert.equal(res.target, "/system/etc/security/cacerts/9a5ba575.0");
-    assert.equal(calls.length, 6);
-    assert.equal(calls[0]!.binary, "openssl");
-    assert.deepEqual(calls[1], { binary: "adb", args: ["-s", "emulator-5554", "root"] });
-    assert.deepEqual(calls[2], {
-      binary: "adb",
-      args: ["-s", "emulator-5554", "wait-for-device"],
-    });
-    assert.deepEqual(calls[3], { binary: "adb", args: ["-s", "emulator-5554", "remount"] });
-    assert.equal(calls[4]!.binary, "adb");
-    assert.equal(calls[4]!.args[2], "push");
-    assert.match(calls[4]!.args[3]!, /9a5ba575\.0$/);
-    assert.equal(calls[4]!.args[4], "/system/etc/security/cacerts/9a5ba575.0");
-    assert.deepEqual(calls[5], {
-      binary: "adb",
-      args: [
-        "-s",
-        "emulator-5554",
-        "shell",
-        "chmod",
-        "644",
-        "/system/etc/security/cacerts/9a5ba575.0",
-      ],
-    });
+    return { result, adb: calls.filter((c) => c.binary === "adb").map((c) => c.args) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test("trustCaCert pushes the CA to /system on Android versions without the Conscrypt APEX store", async () => {
+  const { result, adb } = await trustOnAndroid({ uid: "0", hasApexStore: false });
+  const target = "/system/etc/security/cacerts/9a5ba575.0";
+
+  assert.deepEqual(result, { platform: "android", hash: "9a5ba575", target });
+  assert.ok(adb.every((args) => args[0] === "-s" && args[1] === "emulator-5554"));
+  assert.deepEqual(adb[0]!.slice(2), ["root"]);
+  assert.deepEqual(adb.at(-3)!.slice(2), ["remount"]);
+  assert.equal(adb.at(-2)![2], "push");
+  assert.equal(adb.at(-2)!.at(-1), target);
+  assert.deepEqual(adb.at(-1)!.slice(2), ["shell", "chmod", "644", target]);
+});
+
+test("trustCaCert mounts the CA over the Conscrypt APEX store on Android 14+", async () => {
+  const { result, adb } = await trustOnAndroid({ uid: "0", hasApexStore: true });
+
+  assert.equal(result.target, "/apex/com.android.conscrypt/cacerts/9a5ba575.0");
+  assert.equal(adb.at(-2)![2], "push");
+  assert.equal(adb.at(-2)!.at(-1), "/data/local/tmp/9a5ba575.0");
+  assert.match(adb.at(-1)![3]!, /nsenter .* mount --bind .* \/apex\/com\.android\.conscrypt\/cacerts/);
+  assert.ok(!adb.some((args) => args.includes("remount")));
+});
+
+test("trustCaCert explains that Google Play images cannot get root", async () => {
+  await assert.rejects(
+    () => trustOnAndroid({ uid: "2000", hasApexStore: true }),
+    /Google Play images refuse.*google_apis/,
+  );
 });
 
 test("trustCaCert throws when cert file does not exist", async () => {

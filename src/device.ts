@@ -101,7 +101,7 @@ export interface OpenDeepLinkOptions {
 export async function openDeepLink(options: OpenDeepLinkOptions): Promise<void> {
   const exec = options.exec ?? defaultExec;
   if (options.platform === "android") {
-    await execOrThrow(
+    const { stdout, stderr } = await execOrThrow(
       exec,
       "adb",
       [
@@ -117,6 +117,9 @@ export async function openDeepLink(options: OpenDeepLinkOptions): Promise<void> 
       ],
       "Android deep link injection",
     );
+    // `am start` exits 0 even when no installed app handles the link.
+    const error = /^Error: .*/m.exec(`${stdout}\n${stderr}`)?.[0];
+    if (error) throw new Error(`Android deep link injection failed: ${error}`);
   } else {
     await execOrThrow(
       exec,
@@ -140,10 +143,36 @@ export interface TrustCaCertResult {
   target: string;
 }
 
+const APEX_CACERTS = "/apex/com.android.conscrypt/cacerts";
+
 /**
- * Installs a proxy root CA certificate (e.g. Hoverfly) on an Android emulator
- * (/system/etc/security/cacerts/<hash>.0 via adb root/remount/push) or an iOS
- * Simulator (xcrun simctl keychain add-root-cert).
+ * Android 14+ reads system CAs from the read-only Conscrypt APEX and ignores /system.
+ * Apps have private mount namespaces, so a copy that includes the new CA is bind-mounted
+ * in zygote (inherited by future apps) and in every running app. Lasts until reboot.
+ * The directory is refilled in place: replacing it would orphan mounts from an earlier call.
+ */
+function apexTrustScript(pushedCert: string): string {
+  return `set -e
+dir=/data/local/tmp/mta-cacerts
+mkdir -p $dir
+chmod 755 $dir
+rm -f $dir/*
+cp ${APEX_CACERTS}/* $dir/
+mv ${pushedCert} $dir/
+chmod 644 $dir/*
+chcon u:object_r:system_security_cacerts_file:s0 $dir $dir/*
+zygotes=$(pidof zygote zygote64)
+for zygote in $zygotes; do
+  for pid in $zygote $(ps -o PID= -P $zygote); do
+    grep -q mta-cacerts /proc/$pid/mountinfo && continue
+    nsenter --mount=/proc/$pid/ns/mnt -- mount --bind $dir ${APEX_CACERTS} || [ ! -d /proc/$pid ]
+  done
+done`;
+}
+
+/**
+ * Installs a proxy root CA certificate (e.g. Hoverfly) in the system store of an
+ * Android emulator (needs adb root) or in an iOS Simulator keychain.
  */
 export async function trustCaCert(
   options: TrustCaCertOptions,
@@ -165,7 +194,7 @@ export async function trustCaCert(
     return { platform: "ios", target: `simctl:keychain:${targetDevice}` };
   }
 
-  // Android: compute OpenSSL old subject hash and push to /system/etc/security/cacerts/<hash>.0
+  // Android looks system CAs up by OpenSSL old subject hash: <hash>.0
   const hashResult = await execOrThrow(
     exec,
     "openssl",
@@ -181,7 +210,6 @@ export async function trustCaCert(
 
   const tmpDir = mkdtempSync(join(tmpdir(), "mta-cacert-"));
   const hashedFile = join(tmpDir, `${hash}.0`);
-  const remotePath = `/system/etc/security/cacerts/${hash}.0`;
   const devArgs = adbDeviceArgs(options.device);
 
   try {
@@ -193,6 +221,38 @@ export async function trustCaCert(
       [...devArgs, "wait-for-device"],
       "adb wait-for-device",
     );
+    const { stdout: uid } = await execOrThrow(
+      exec,
+      "adb",
+      [...devArgs, "shell", "id", "-u"],
+      "adb shell id",
+    );
+    if (uid.trim() !== "0") {
+      throw new Error(
+        "Installing a system CA needs adb root, which Google Play images refuse. Use a google_apis emulator image, or trust user CAs in the app's network_security_config.xml",
+      );
+    }
+
+    const hasApexStore =
+      (await exec("adb", [...devArgs, "shell", "test", "-d", APEX_CACERTS])).exitCode === 0;
+    if (hasApexStore) {
+      const pushedCert = `/data/local/tmp/${hash}.0`;
+      await execOrThrow(
+        exec,
+        "adb",
+        [...devArgs, "push", hashedFile, pushedCert],
+        "adb push CA certificate",
+      );
+      await execOrThrow(
+        exec,
+        "adb",
+        [...devArgs, "shell", apexTrustScript(pushedCert)],
+        "Conscrypt APEX CA installation",
+      );
+      return { platform: "android", hash, target: `${APEX_CACERTS}/${hash}.0` };
+    }
+
+    const remotePath = `/system/etc/security/cacerts/${hash}.0`;
     await execOrThrow(exec, "adb", [...devArgs, "remount"], "adb remount");
     await execOrThrow(
       exec,
@@ -206,11 +266,10 @@ export async function trustCaCert(
       [...devArgs, "shell", "chmod", "644", remotePath],
       "adb chmod CA certificate",
     );
+    return { platform: "android", hash, target: remotePath };
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
-
-  return { platform: "android", hash, target: remotePath };
 }
 
 export async function setAndroidProxy(options: {
