@@ -1,19 +1,23 @@
-# Uses the preinstalled Settings apps so the self-test needs no app build.
-appId: com.android.settings
+# Proves HTTPS interception end to end: a mocked route and a passthrough route, over the system CA store.
+appId: dev.mta.probe
 ---
 - runFlow:
     when:
       platform: Android
     commands:
-      - launchApp: com.android.settings
+      - launchApp: dev.mta.probe
       - extendedWaitUntil:
-          visible: "Network & internet"
-          timeout: 60000
+          visible: "mock: served by hoverfly\\s+passthrough: Example Domain"
+          timeout: 30000
 - runFlow:
     when:
       platform: iOS
     commands:
-      - launchApp: com.apple.Preferences
+      - openLink: https://example.com/mta-mock
       - extendedWaitUntil:
-          visible: "General"
-          timeout: 60000
+          visible: ".*served by hoverfly.*"
+          timeout: 120000
+      - openLink: https://example.com/
+      - extendedWaitUntil:
+          visible: "Example Domain"
+          timeout: 120000

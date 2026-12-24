@@ -28,7 +28,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `src/ai/triage.ts` / `src/ai/triage.test.ts` | Async post-failure triage (`triageFailure`, `collectDebugArtifacts`, `formatTriageMarkdown`, `triageReportSchema`) — strictly read-only on test flows, outputs Markdown/JSON reports for human PR review. |
 | `src/action-entry.ts`, `src/action-bundle.test.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`, bundled standalone via `esbuild` to `dist/action-entry.cjs` (verified without `node_modules`). |
 | `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
-| `.github/workflows/e2e-selftest.yml`, `.github/e2e/smoke.yaml` | Runs the reusable workflow on real runners against the OS Settings apps when the workflow or its script changes. |
+| `.github/workflows/e2e-selftest.yml`, `.github/e2e/*` | Runs the reusable workflow on real runners and proves HTTPS mock + passthrough through Hoverfly (Android: `android-probe/` app built without Gradle; iOS: Safari). |
 | `scripts/install-tools.sh`, `scripts/load-e2e-env.sh` | Pinned + checksummed Maestro/Hoverfly install (bump version and SHA-256 together) and `e2e-env` secret loading for the reusable workflow. |
 | `scripts/android-e2e.sh` | Bash body of the Android emulator step (the emulator action runs each `script:` line in a separate `sh`). |
 | `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |

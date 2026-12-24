@@ -8,12 +8,35 @@ on:
       - .github/workflows/e2e-selftest.yml
       - .github/e2e/**
       - scripts/**
+      - src/device.ts
+      - src/hoverfly.ts
+      - src/maestro.ts
 
 jobs:
+  probe-apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: bash .github/e2e/android-probe/build.sh probe.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: probe-apk
+          path: probe.apk
+          if-no-files-found: error
+
   e2e:
+    needs: probe-apk
     permissions:
       checks: write
       contents: read
     uses: ./.github/workflows/mobile-e2e.yml
     with:
       flow-path: .github/e2e/smoke.yaml
+      simulation-path: .github/e2e/simulation.json
+      android-apk-artifact: probe-apk
+      android-apk-path: probe.apk
+      trust-hoverfly-ca: true

@@ -1,0 +1,20 @@
+{
+  "data": {
+    "pairs": [
+      {
+        "request": {
+          "destination": [{ "matcher": "exact", "value": "example.com" }],
+          "path": [{ "matcher": "exact", "value": "/mta-mock" }]
+        },
+        "response": {
+          "status": 200,
+          "body": "served by hoverfly",
+          "encodedBody": false,
+          "headers": { "Content-Type": ["text/plain; charset=utf-8"] }
+        }
+      }
+    ],
+    "globalActions": { "delays": [] }
+  },
+  "meta": { "schemaVersion": "v5" }
+}
