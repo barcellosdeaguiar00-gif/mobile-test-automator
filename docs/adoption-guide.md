@@ -58,9 +58,9 @@ meu-app/
 
 ## 3. Como instalar/consumir a biblioteca
 
-### Cenário A — Antes da publicação no npm (testando localmente ou entre repos locais)
+### Cenário A — Checkout local (desenvolvendo ou testando a ferramenta)
 
-Enquanto o pacote ainda não estiver publicado no registro npm público e sem tag de release publicada com `dist/action-entry.cjs`:
+Para usar um checkout local em vez de uma tag publicada:
 
 1. **Compilar e linkar localmente no clone de `mobile-test-automator`:**
 
@@ -95,26 +95,25 @@ Enquanto o pacote ainda não estiver publicado no registro npm público e sem ta
    npm install --save-dev /caminho/para/mobile-test-automator/mobile-test-automator-0.1.0.tgz
    ```
 
-> **Transparência sobre GitHub Actions antes da publicação:**
-> - O workflow reutilizável [`.github/workflows/mobile-e2e.yml`](../.github/workflows/mobile-e2e.yml) instala a CLI via `npm install -g "mobile-test-automator@${CLI_VERSION}"` quando não encontra `node_modules/.bin/mobile-test-automator` no workspace.
-> - A Action fina [`action.yml`](../action.yml) aponta para `main: 'dist/action-entry.cjs'` (que é gerado por `npm run build`, fica no `.gitignore` da `main` e deve estar commitado na tag de release, ex.: `v1` / `v0.1.0`).
-> - Portanto, `uses: <owner>/mobile-test-automator@v1` e `uses: <owner>/mobile-test-automator/.github/workflows/mobile-e2e.yml@v1` só funcionam em CI após a publicação no npm e criação da release tag contendo `dist/action-entry.cjs`. Para testar em CI antes da publicação pública, aponte para um fork/tag própria com `dist/action-entry.cjs` commitado ou instale via tarball no job.
+> **Distribuição:** o pacote **não** está no npm. Não use `mobile-test-automator@latest`: o nome não nos pertence no registry.
+> - O workflow reutilizável instala a CLI do mesmo commit referenciado em `uses:`, sem passar pelo npm.
+> - A Action fina ([`action.yml`](../action.yml)) exige `dist/action-entry.cjs`, que só existe em tags de release que o incluam. As tags `v1`/`v0.1.0` atuais ainda **não** o incluem.
 
-### Cenário B — Após publicação (npm + release tag)
+### Cenário B — Instalação pelo GitHub (tag de release)
 
 - **Repositório com `package.json`:**
 
   ```bash
-  npm install --save-dev mobile-test-automator
+  npm install --save-dev github:barcellosdeaguiar00-gif/mobile-test-automator#v1
   npx mobile-test-automator doctor
   ```
 
 - **Repositório nativo sem `package.json`:**
 
   ```bash
-  npx --yes mobile-test-automator@latest doctor --platform android
+  npx --yes github:barcellosdeaguiar00-gif/mobile-test-automator#v1 doctor --platform android
   # ou instalação global pontual em ambiente local/CI:
-  npm install -g mobile-test-automator
+  npm install -g github:barcellosdeaguiar00-gif/mobile-test-automator#v1
   mobile-test-automator --help
   ```
 
@@ -447,7 +446,7 @@ mobile-test-automator triage \
 
 ## 5. Integração no GitHub Actions (CI do repositório adotante)
 
-> **Pré-requisito de versão:** substitua `<org>` pelo owner/organização onde `mobile-test-automator` estiver publicado e `@v1` pela tag de release publicada (que contém o bundle `dist/action-entry.cjs` e corresponde à versão publicada no npm).
+> **Pré-requisito de versão:** substitua `<org>` por `barcellosdeaguiar00-gif` e use uma tag de release posterior à `v0.1.0` (a `v1` atual ainda aponta para ela e o workflow dela não funciona).
 
 ### Opção 1 (Recomendada) — Workflow reutilizável de Camada 3 (`workflow_call`)
 
@@ -512,7 +511,6 @@ jobs:
       flow-path: e2e/flows/smoke-flow.yaml
       config-path: mobile-test-automator.config.json
       simulation-path: e2e/mocks/hoverfly-simulation.json
-      cli-version: "latest"
       hoverfly-version: "v1.10.2"
       android-apk-artifact: android-debug-apk
       android-apk-path: app-debug.apk
@@ -534,7 +532,7 @@ jobs:
 
 > **Como funcionam `android-apk-artifact` e `ios-app-artifact`:** quando informados, os jobs `android` e `ios` do workflow reutilizável baixam o respectivo artifact para a raiz do workspace (`path: .`) logo após o `checkout`. Por isso, `android-apk-path: app-debug.apk` e `ios-app-path: MyApp.app` apontam para o caminho relativo resultante dentro do artifact baixado (se o binário já estiver no repositório em vez de vir de um job de build, omita `android-apk-artifact`/`ios-app-artifact` e informe o caminho direto no workspace).
 >
-> **Proxy no iOS Simulator no CI:** o workflow passa `--android-proxy` (job `android`) ou `--ios-proxy` (job `ios`) automaticamente quando `skip-hoverfly` é `false`. No job `ios`, isso configura o proxy do macOS do runner `macos-15` para `127.0.0.1:8500` (onde o Hoverfly escuta) e o remove ao final; defina `skip-hoverfly: true` se a suíte iOS não usar mocks.
+> **Proxy no iOS Simulator no CI:** o workflow passa `--android-proxy` (job `android`) ou `--ios-proxy` (job `ios`) automaticamente quando `skip-hoverfly` é `false`. No job `ios`, isso detecta o serviço de rede ativo e configura o proxy do macOS do runner `macos-15` para `127.0.0.1:8500` (onde o Hoverfly escuta) e o remove ao final; defina `skip-hoverfly: true` se a suíte iOS não usar mocks.
 
 #### Tabela completa de inputs do `workflow_call` (`.github/workflows/mobile-e2e.yml`)
 
@@ -543,7 +541,6 @@ jobs:
 | `flow-path` | `string` | Sim | — | Caminho do arquivo ou diretório de flows Maestro |
 | `config-path` | `string` | Não | `""` | Caminho para `mobile-test-automator.config.json` |
 | `simulation-path` | `string` | Não | `""` | Caminho opcional para JSON de simulação Hoverfly |
-| `cli-version` | `string` | Não | `"latest"` | Versão/tag npm do `mobile-test-automator` a instalar se ausente em `node_modules` |
 | `hoverfly-version` | `string` | Não | `"v1.10.2"` | Versão fixada da release do Hoverfly |
 | `android-apk-artifact` | `string` | Não | `""` | Nome opcional do GitHub Actions artifact contendo o APK Android (baixado antes do passo do emulador) |
 | `android-apk-path` | `string` | Não | `""` | Caminho do APK debug/QA para `adb install -r` |
@@ -620,7 +617,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" MyApp.app
-          npx --yes mobile-test-automator@latest device trust-cert \
+          npx --yes github:barcellosdeaguiar00-gif/mobile-test-automator#v1 device trust-cert \
             --platform ios \
             --device "$UDID" \
             --cert e2e/certs/hoverfly-ca.pem
@@ -684,23 +681,30 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           arch: x86_64
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -writable-system
           disable-animations: true
-          script: |
-            set -euo pipefail
-            adb install -r app-debug.apk
-            mobile-test-automator device trust-cert \
-              --platform android \
-              --cert e2e/certs/hoverfly-ca.pem
-            mobile-test-automator run e2e/flows/smoke-flow.yaml \
-              --config mobile-test-automator.config.json \
-              --platform android \
-              --android-proxy \
-              --junit reports/android-junit.xml \
-              --debug-output reports/android-debug \
-              --report reports/e2e-report.md \
-              --report-json reports/e2e-report.json \
-              --capture-device-logs \
-              --triage-on-failure \
-              --step-summary
+          # Cada linha de `script:` roda em um `sh` separado; use um arquivo para comandos multilinha.
+          script: bash e2e/run-android.sh
+```
+
+Conteúdo de `e2e/run-android.sh`:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+adb install -r app-debug.apk
+mobile-test-automator device trust-cert \
+  --platform android \
+  --cert e2e/certs/hoverfly-ca.pem
+mobile-test-automator run e2e/flows/smoke-flow.yaml \
+  --config mobile-test-automator.config.json \
+  --platform android \
+  --android-proxy \
+  --junit reports/android-junit.xml \
+  --debug-output reports/android-debug \
+  --report reports/e2e-report.md \
+  --report-json reports/e2e-report.json \
+  --capture-device-logs \
+  --triage-on-failure \
+  --step-summary
 ```
 
 #### Referência completa de `inputs` e `outputs` da Action (`action.yml`)

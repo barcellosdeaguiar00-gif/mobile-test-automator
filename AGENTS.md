@@ -28,6 +28,8 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `src/ai/triage.ts` / `src/ai/triage.test.ts` | Async post-failure triage (`triageFailure`, `collectDebugArtifacts`, `formatTriageMarkdown`, `triageReportSchema`) — strictly read-only on test flows, outputs Markdown/JSON reports for human PR review. |
 | `src/action-entry.ts`, `src/action-bundle.test.ts` & `action.yml` | Thin Node 20 GitHub Action wrapper (`@actions/core`) calling `run()`, bundled standalone via `esbuild` to `dist/action-entry.cjs` (verified without `node_modules`). |
 | `.github/workflows/mobile-e2e.yml` | Layer 3 reusable `workflow_call` (parallel Android + iOS jobs + consolidated JUnit report). |
+| `.github/workflows/e2e-selftest.yml`, `.github/e2e/smoke.yaml` | Runs the reusable workflow on real runners against the OS Settings apps when the workflow or its script changes. |
+| `scripts/android-e2e.sh` | Bash body of the Android emulator step (the emulator action runs each `script:` line in a separate `sh`). |
 | `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |
 | `docs/architecture.md` | Layer diagram & distribution model (adopters install CLI/Action, never clone this repo). |
 | `docs/adoption-guide.md` | Step-by-step adoption & integration guide for human engineers and AI agents (local setup, config, Hoverfly CA, Layer 2/3 GitHub Actions, secrets, artifacts, validation checklist). |
@@ -43,7 +45,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 5. **Testability without network/binaries**: All external tools (`fetch`, `adb`, `xcrun`, `openssl`, `maestro`, `hoverfly`) must remain injectable so `npm test` runs fast and deterministically in offline sandboxes.
 
 ## Commands & Conventions
-- `npm run build && npm test` — always build before testing (`npm test` runs compiled JS in `dist/` via `node --test "dist/**/*.test.js"`, including the isolated Action bundle smoke test).
+- `npm run build && npm test` — always build before testing (`npm test` runs compiled JS in `dist/` via `node --test dist/*.test.js dist/ai/*.test.js`, including the isolated Action bundle smoke test; Node 20 cannot expand globs itself, so list new test directories in that script).
 - `npm run build` — compiles TypeScript (`tsc`, `strict: true`, ESM `NodeNext`) to `dist/` and bundles the standalone GitHub Action to `dist/action-entry.cjs` (`esbuild`). Note: `dist/` is gitignored on `main` and only committed on published Action release tags.
 - **Zod v4 (`^4.6.7`)**: use 2-argument `z.record(keySchema, valueSchema)` and `z.ZodType` (not deprecated `z.ZodTypeAny`).
 - `node dist/cli.js --help` — inspect CLI commands/options.

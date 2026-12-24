@@ -24,11 +24,6 @@ on:
         required: false
         default: ""
         type: string
-      cli-version:
-        description: "Published mobile-test-automator npm version/tag to install if not already in node_modules"
-        required: false
-        default: "latest"
-        type: string
       hoverfly-version:
         description: "Pinned Hoverfly release version"
         required: false
@@ -133,15 +128,17 @@ jobs:
         with:
           node-version: 20
 
+      # Same commit as this workflow file, so the CLI and the workflow never drift apart.
+      - name: Checkout mobile-test-automator
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .mobile-test-automator
+
       - name: Install mobile-test-automator CLI
-        env:
-          CLI_VERSION: ${{ inputs.cli-version }}
-        run: |
-          if [ -f package-lock.json ] && [ -d node_modules/.bin ] && [ -x node_modules/.bin/mobile-test-automator ]; then
-            echo "Using local mobile-test-automator binary"
-          else
-            npm install -g "mobile-test-automator@${CLI_VERSION}"
-          fi
+        working-directory: .mobile-test-automator
+        run: npm ci && npm link
 
       - name: Install Maestro CLI
         run: |
@@ -197,35 +194,8 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -writable-system
           disable-animations: true
-          script: |
-            set -euo pipefail
-            mkdir -p reports/android-debug
-
-            if [ -n "$ANDROID_APK_PATH" ]; then
-              adb install -r "$ANDROID_APK_PATH"
-            fi
-
-            if [ -n "$HOVERFLY_CA_CERT_PATH" ]; then
-              mobile-test-automator device trust-cert \
-                --platform android \
-                --cert "$HOVERFLY_CA_CERT_PATH"
-            fi
-
-            ARGS=(run "$FLOW_PATH" --platform android --junit reports/android-junit.xml --debug-output reports/android-debug --report "$REPORT_PATH" --report-json "$REPORT_JSON_PATH" --step-summary)
-            if [ -n "$CONFIG_PATH" ]; then ARGS+=(--config "$CONFIG_PATH"); fi
-            if [ -n "$SIMULATION_PATH" ]; then ARGS+=(--simulation "$SIMULATION_PATH"); fi
-            if [ "$SKIP_HOVERFLY" = "true" ]; then
-              ARGS+=(--no-hoverfly)
-            else
-              ARGS+=(--android-proxy)
-            fi
-            if [ "$SKIP_PREFLIGHT" = "true" ]; then ARGS+=(--no-preflight); fi
-            if [ "$CAPTURE_DEVICE_LOGS" = "true" ]; then ARGS+=(--capture-device-logs); fi
-            if [ "$TRIAGE_ON_FAILURE" = "true" ]; then ARGS+=(--triage-on-failure); fi
-            if [ -n "$AI_PROVIDER" ]; then ARGS+=(--ai-provider "$AI_PROVIDER"); fi
-            if [ -n "$AI_MODEL" ]; then ARGS+=(--ai-model "$AI_MODEL"); fi
-
-            mobile-test-automator "${ARGS[@]}"
+          # The runner executes each line in its own `sh`, so multi-line bash must live in a file.
+          script: bash .mobile-test-automator/scripts/android-e2e.sh
 
       - name: Upload Android test reports and debug artifacts
         if: always()
@@ -261,15 +231,17 @@ jobs:
         with:
           xcode-version: ${{ inputs.xcode-version }}
 
+      # Same commit as this workflow file, so the CLI and the workflow never drift apart.
+      - name: Checkout mobile-test-automator
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .mobile-test-automator
+
       - name: Install mobile-test-automator CLI
-        env:
-          CLI_VERSION: ${{ inputs.cli-version }}
-        run: |
-          if [ -f package-lock.json ] && [ -d node_modules/.bin ] && [ -x node_modules/.bin/mobile-test-automator ]; then
-            echo "Using local mobile-test-automator binary"
-          else
-            npm install -g "mobile-test-automator@${CLI_VERSION}"
-          fi
+        working-directory: .mobile-test-automator
+        run: npm ci && npm link
 
       - name: Install Maestro CLI
         run: |
@@ -340,7 +312,10 @@ jobs:
           if [ "$SKIP_HOVERFLY" = "true" ]; then
             ARGS+=(--no-hoverfly)
           else
-            ARGS+=(--ios-proxy)
+            # Hosted runners use Ethernet, not the CLI's "Wi-Fi" default.
+            INTERFACE=$(route -n get default | awk '/interface:/ {print $2}')
+            SERVICE=$(networksetup -listnetworkserviceorder | grep -B1 "Device: ${INTERFACE})" | head -n 1 | sed -E 's/^\([0-9*]+\) //')
+            ARGS+=(--ios-proxy --ios-network-service "$SERVICE")
           fi
           if [ "$SKIP_PREFLIGHT" = "true" ]; then ARGS+=(--no-preflight); fi
           if [ "$CAPTURE_DEVICE_LOGS" = "true" ]; then ARGS+=(--capture-device-logs); fi

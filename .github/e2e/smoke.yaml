@@ -1,0 +1,19 @@
+# Uses the preinstalled Settings apps so the self-test needs no app build.
+appId: com.android.settings
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - launchApp: com.android.settings
+      - extendedWaitUntil:
+          visible: "Network & internet"
+          timeout: 60000
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp: com.apple.Preferences
+      - extendedWaitUntil:
+          visible: "General"
+          timeout: 60000

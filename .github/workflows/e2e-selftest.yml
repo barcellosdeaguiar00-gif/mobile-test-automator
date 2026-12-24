@@ -1,0 +1,19 @@
+name: E2E self-test
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/mobile-e2e.yml
+      - .github/workflows/e2e-selftest.yml
+      - .github/e2e/**
+      - scripts/**
+
+jobs:
+  e2e:
+    permissions:
+      checks: write
+      contents: read
+    uses: ./.github/workflows/mobile-e2e.yml
+    with:
+      flow-path: .github/e2e/smoke.yaml
