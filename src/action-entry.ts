@@ -52,6 +52,10 @@ async function main(): Promise<void> {
     const skipHoverfly = optionalBooleanInput("skip-hoverfly");
     const skipPreflight = optionalBooleanInput("skip-preflight");
     const androidProxy = optionalBooleanInput("android-proxy");
+    const iosProxy = optionalBooleanInput("ios-proxy");
+    const iosNetworkService = core.getInput("ios-network-service") || undefined;
+    const hoverflyCertPath = core.getInput("hoverfly-cert") || undefined;
+    const hoverflyKeyPath = core.getInput("hoverfly-key") || undefined;
 
     reportPath = core.getInput("report-path") || undefined;
     reportJsonPath = core.getInput("report-json-path") || undefined;
@@ -88,6 +92,10 @@ async function main(): Promise<void> {
       skipHoverfly,
       skipPreflight,
       androidProxy,
+      iosProxy,
+      iosNetworkService,
+      hoverflyCertPath,
+      hoverflyKeyPath,
       reportPath,
       reportJsonPath,
       triageOnFailure,

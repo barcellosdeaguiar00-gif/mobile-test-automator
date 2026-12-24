@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,4 +36,16 @@ test("bundled dist/action-entry.cjs runs standalone without node_modules", () =>
   } finally {
     rmSync(isolatedDir, { recursive: true, force: true });
   }
+});
+
+test("action.yml declares exactly the inputs the Action reads", () => {
+  const root = resolve(CURRENT_DIR, "..");
+  const inputsBlock = readFileSync(join(root, "action.yml"), "utf-8")
+    .split(/^outputs:/m)[0]!;
+  const declared = [...inputsBlock.matchAll(/^  ([a-z-]+):$/gm)].map((m) => m[1]);
+  const source = readFileSync(join(root, "src", "action-entry.ts"), "utf-8");
+  const read = [
+    ...source.matchAll(/(?:getInput|optionalBooleanInput)\("([a-z-]+)"/g),
+  ].map((m) => m[1]);
+  assert.deepEqual(declared.sort(), read.sort());
 });

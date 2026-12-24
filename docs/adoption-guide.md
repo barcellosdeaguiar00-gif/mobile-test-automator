@@ -613,7 +613,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/hoverfly" >> "$GITHUB_PATH"
 
-      # Caminhos que hoverfly.caCertPath/caKeyPath devem usar na config.
+      # Caminhos usados abaixo em hoverfly-cert/hoverfly-key.
       - name: Generate Hoverfly CA for this job
         run: |
           mkdir -p e2e/certs
@@ -641,10 +641,6 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
             --device "$UDID" \
             --cert e2e/certs/hoverfly-ca.pem
 
-      # Opcional: se o build iOS não configurar proxy próprio para 127.0.0.1:8500,
-      # configure o proxy HTTP/HTTPS do host macOS (e limpe em step if: always())
-      # ou defina skip-hoverfly: "true" quando não precisar de mocks.
-
       - name: Run Mobile E2E via Action
         id: e2e
         uses: <org>/mobile-test-automator@v1
@@ -662,7 +658,11 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           debug-output: reports/ios-debug
           # include-tags: "" # opcional: tags Maestro separadas por vírgula
           # exclude-tags: "" # opcional: tags Maestro separadas por vírgula
-          android-proxy: "false"
+          # O Simulator usa a rede do host macOS: sem ios-proxy os mocks não são aplicados.
+          ios-proxy: "true"
+          ios-network-service: Ethernet
+          hoverfly-cert: e2e/certs/hoverfly-ca.pem
+          hoverfly-key: e2e/certs/hoverfly-ca.key
           skip-hoverfly: "false"
           skip-preflight: "false"
           report-path: reports/e2e-report.md
@@ -746,6 +746,10 @@ mobile-test-automator run e2e/flows/smoke-flow.yaml \
 | `skip-hoverfly` | Não | `"true"` para não iniciar o Hoverfly |
 | `skip-preflight` | Não | `"true"` para pular o pre-flight login |
 | `android-proxy` | Não | `"true"` ou `"false"` para sobrescrever `hoverfly.androidProxy` |
+| `ios-proxy` | Não | `"true"` ou `"false"` para sobrescrever `hoverfly.iosProxy` (proxy do host macOS, usado pelo iOS Simulator) |
+| `ios-network-service` | Não | Serviço de rede do macOS para `ios-proxy` (sobrescreve `hoverfly.iosNetworkService`) |
+| `hoverfly-cert` | Não | Certificado da CA (PEM) usado pelo Hoverfly para assinar HTTPS interceptado (sobrescreve `hoverfly.caCertPath`) |
+| `hoverfly-key` | Não | Chave privada de `hoverfly-cert` (sobrescreve `hoverfly.caKeyPath`) |
 | `report-path` | Não | Caminho para relatório Markdown (gerado em pass, fail e error) |
 | `report-json-path` | Não | Caminho para relatório JSON consumível por IA (gerado em pass, fail e error) |
 | `triage-on-failure` | Não | `"true"` para executar triagem pós-falha por IA |

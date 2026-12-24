@@ -37,6 +37,18 @@ inputs:
   android-proxy:
     description: 'Set to "true" or "false" to override config hoverfly.androidProxy'
     required: false
+  ios-proxy:
+    description: 'Set to "true" or "false" to override config hoverfly.iosProxy (routes the macOS host proxy, used by the iOS Simulator, through Hoverfly)'
+    required: false
+  ios-network-service:
+    description: 'Optional macOS network service for ios-proxy (overrides config hoverfly.iosNetworkService)'
+    required: false
+  hoverfly-cert:
+    description: 'Optional path to the CA certificate (PEM) Hoverfly uses to sign intercepted HTTPS (overrides config hoverfly.caCertPath)'
+    required: false
+  hoverfly-key:
+    description: 'Optional path to the private key for hoverfly-cert (overrides config hoverfly.caKeyPath)'
+    required: false
   report-path:
     description: 'Optional path to write Markdown execution report (generated on pass, fail, and error)'
     required: false
@@ -66,5 +78,5 @@ outputs:
   report-json-path:
     description: 'Path to the generated JSON execution report (if written)'
 runs:
-  using: 'node20'
+  using: 'node24'
   main: 'dist/action-entry.cjs'
