@@ -317,6 +317,8 @@ test("captureDeviceLogs runs xcrun simctl spawn booted log show on iOS and handl
           "2m",
           "--style",
           "compact",
+          "--predicate",
+          'processImagePath CONTAINS "/Containers/Bundle/Application/" AND NOT process BEGINSWITH "maestro-driver" AND subsystem != "com.apple.dt.xctest"',
         ],
       },
     ]);

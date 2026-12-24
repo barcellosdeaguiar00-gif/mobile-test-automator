@@ -804,7 +804,7 @@ Ao executar com `--report`, `--report-json`, `--junit`, `--debug-output`, `--cap
 | `e2e-report.md` e `$GITHUB_STEP_SUMMARY` | Resumo legível para humanos direto na aba Summary do GitHub Actions: status geral, duração, status do preflight/Hoverfly, tabela de casos JUnit, caminhos de logs/screenshots e bloco de triagem por IA (quando habilitado). |
 | `e2e-report.json` (`schemaVersion: "1.0"`) | Contrato JSON estruturado e validado via Zod (`executionReportSchema`), sempre gerado mesmo em erro ou falha. |
 | JUnit XML (`--junit`) | Padrão `junit` emitido pelo Maestro e consolidado no GitHub Checks via `dorny/test-reporter@v1`. |
-| `device.log` (`--capture-device-logs`) | Captura em caso de falha do Maestro (até 400 linhas / 128 KiB finais): `adb logcat -d -t 400` no Android ou `xcrun simctl spawn <device> log show --last 2m --style compact` no iOS, gravado dentro de `--debug-output` (ou ao lado do relatório). |
+| `device.log` (`--capture-device-logs`) | Captura em caso de falha do Maestro (até 400 linhas / 128 KiB finais): `adb logcat -d -t 400` no Android ou `xcrun simctl spawn <device> log show --last 2m --style compact` (só processos de apps instalados, sem os do sistema) no iOS, gravado dentro de `--debug-output` (ou ao lado do relatório). |
 | Pasta `--debug-output` | Screenshots de falha, dumps de hierarquia e logs internos do Maestro. |
 
 ### Como um desenvolvedor ou agente de IA consome `e2e-report.json`

@@ -365,6 +365,9 @@ export async function clearMacProxy(options: {
 
 const DEFAULT_LOG_MAX_LINES = 400;
 const DEFAULT_LOG_MAX_BYTES = 131_072; // 128 KiB
+// Simulator system processes log megabytes per minute, which pushes the app out of the size limit.
+const IOS_APP_LOG_PREDICATE =
+  'processImagePath CONTAINS "/Containers/Bundle/Application/" AND NOT process BEGINSWITH "maestro-driver" AND subsystem != "com.apple.dt.xctest"';
 
 export interface CaptureDeviceLogsOptions {
   platform: Platform;
@@ -479,6 +482,8 @@ export async function captureDeviceLogs(
             "2m",
             "--style",
             "compact",
+            "--predicate",
+            IOS_APP_LOG_PREDICATE,
           ],
           "iOS simulator log capture",
           secrets,
