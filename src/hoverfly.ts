@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 
 /** Oldest release without known high/critical advisories (CVE-2025-54123, CVE-2026-144956). */
 const MIN_HOVERFLY_VERSION = [1, 12, 17] as const;
@@ -72,7 +73,11 @@ export class HoverflyController {
     this.process = child;
 
     let stderr = "";
-    child.stdout?.on("data", () => {});
+    // Hoverfly logs fatal startup errors, such as a port already in use, to stdout.
+    let lastLog = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      lastLog = chunk.toString().trim().split("\n").at(-1) || lastLog;
+    });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
@@ -88,10 +93,9 @@ export class HoverflyController {
         aborted = true;
         const reason =
           signal !== null ? `signal ${signal}` : `code ${code ?? "unknown"}`;
+        const detail = stripVTControlCharacters(stderr.trim() || lastLog);
         reject(
-          new Error(
-            `hoverfly exited early with ${reason}${stderr ? `: ${stderr.trim()}` : ""}`,
-          ),
+          new Error(`hoverfly exited early with ${reason}${detail ? `: ${detail}` : ""}`),
         );
       });
     });

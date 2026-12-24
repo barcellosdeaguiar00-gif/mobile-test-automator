@@ -353,6 +353,7 @@ export async function run(
   let maestroResult: MaestroResult | undefined;
   let capturedDeviceLogPath: string | undefined;
   let orchestrationError: unknown;
+  const interrupt = new AbortController();
 
   try {
     config = loadOptionalConfig(options.configPath);
@@ -406,7 +407,6 @@ export async function run(
       | undefined;
     let proxyConfigured: "android" | "mac" | undefined;
     let previousMacProxy: MacProxyState | undefined;
-    let cleanedUp = false;
 
     // Warn instead of throwing so Hoverfly still stops.
     const warnProxyLeftOn = (platform: Platform, err: unknown): void => {
@@ -416,8 +416,6 @@ export async function run(
     };
 
     const cleanup = async (): Promise<void> => {
-      if (cleanedUp) return;
-      cleanedUp = true;
       if (proxyConfigured === "android") {
         const clearProxyFn = deps.clearAndroidProxyFn ?? clearAndroidProxy;
         try {
@@ -441,10 +439,10 @@ export async function run(
       }
     };
 
+    // Stops Maestro first: without its mocks it would keep testing the real backend.
     const onSignal = (signal: NodeJS.Signals): void => {
-      void cleanup().finally(() => {
-        process.exitCode = 128 + constants.signals[signal];
-      });
+      process.exitCode = 128 + constants.signals[signal];
+      interrupt.abort(new Error(`Interrupted by ${signal}`));
     };
     // `on`, not `once`: a second Ctrl-C must not kill the process mid-cleanup.
     const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -481,6 +479,7 @@ export async function run(
         proxyConfigured = "mac";
       }
 
+      interrupt.signal.throwIfAborted();
       const runMaestroFn = deps.runMaestroFn ?? runMaestroFlow;
       maestroResult = await runMaestroFn(flowPath, {
         env: Object.keys(preflightEnv).length > 0 ? preflightEnv : undefined,
@@ -489,6 +488,7 @@ export async function run(
         debugOutput: options.debugOutput,
         includeTags: options.includeTags,
         excludeTags: options.excludeTags,
+        signal: interrupt.signal,
       });
 
       if (!maestroResult.passed && options.captureDeviceLogs) {
@@ -529,12 +529,13 @@ export async function run(
         }
         console.log(maestroResult.passed ? "PASS" : "FAIL");
       }
+      interrupt.signal.throwIfAborted();
     } finally {
       await cleanup();
       for (const signal of signals) process.off(signal, onSignal);
     }
   } catch (err) {
-    orchestrationError = err;
+    orchestrationError = interrupt.signal.aborted ? interrupt.signal.reason : err;
   }
 
   // 3. Post-run reporting & async triage phase (runs AFTER deterministic run & Hoverfly cleanup).
@@ -1273,6 +1274,10 @@ function isDirectExecution(): boolean {
 
 // Only parse argv when run directly as the CLI, not when imported as a library (e.g. by action-entry.ts).
 if (isDirectExecution()) {
-  const program = buildProgram();
-  program.parseAsync(process.argv);
+  buildProgram()
+    .parseAsync(process.argv)
+    .catch((err: unknown) => {
+      console.error(`Error: ${getErrorMessage(err)}`);
+      process.exitCode ||= 1;
+    });
 }

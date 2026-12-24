@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,6 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   buildProgram,
   collectConfiguredSecrets,
@@ -355,6 +360,35 @@ test("run() always stops Hoverfly even if Maestro fails or throws", async () => 
     );
 
     assert.equal(stopped, true);
+  });
+});
+
+test("SIGTERM stops Maestro and exits 143 with an error report instead of a result", async () => {
+  await withTempDir(async (dir) => {
+    const maestro = join(dir, "maestro");
+    writeFileSync(maestro, "#!/bin/sh\ntouch started\nexec sleep 30\n", { mode: 0o755 });
+    const reportPath = join(dir, "report.json");
+    const cli = spawn(
+      process.execPath,
+      [
+        fileURLToPath(new URL("./cli.js", import.meta.url)),
+        ...["run", "flow.yaml", "--no-hoverfly", "--triage-on-failure"],
+        ...["--debug-output", join(dir, "debug"), "--report-json", reportPath],
+      ],
+      { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } },
+    );
+    let stderr = "";
+    cli.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    while (!existsSync(join(dir, "started"))) await sleep(20);
+    cli.kill("SIGTERM");
+    const [code] = await once(cli, "close");
+
+    assert.equal(code, 143);
+    assert.equal(stderr, "Error: Interrupted by SIGTERM\n");
+    const report = executionReportSchema.parse(JSON.parse(readFileSync(reportPath, "utf-8")));
+    assert.equal(report.status, "error");
+    assert.equal(report.error, "Interrupted by SIGTERM");
+    assert.equal(report.aiTriage, undefined);
   });
 });
 

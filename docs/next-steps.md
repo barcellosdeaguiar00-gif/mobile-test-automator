@@ -28,6 +28,8 @@ Pendências conhecidas do desenvolvimento do orquestrador. Atualize/remova itens
 
 - ~~CI e distribuição (2026-12-24)~~ — repo tornado público (os consumidores são públicos e não podem chamar workflow privado); `npm test` corrigido para Node 20 (a CI nunca tinha passado); workflow reutilizável instala a CLI do próprio commit em vez de `mobile-test-automator@latest`, que não existe no npm; script Android movido para `scripts/android-e2e.sh`; serviço de rede do macOS detectado no job iOS; `e2e-selftest.yml` exercita o workflow nos runners reais.
 
+- ~~Interrupção e mensagens de erro (2026-12-24)~~ — SIGINT/SIGTERM/SIGHUP encerram o Maestro antes de desligar Hoverfly e proxy (antes ele seguia sem mocks contra o backend real e a CLI podia sair com `PASS`), saem com `128 + sinal` e geram relatório `error` sem triagem de IA. Erros da CLI saem em uma linha, sem stack trace, e a falha de inicialização do Hoverfly mostra o motivo (ex.: porta em uso).
+
 - ~~Endurecimento de segurança (2026-12-24)~~ — auditoria para consumidores: Hoverfly mínimo `v1.12.17` (CVE-2025-54123), Maestro/Hoverfly com versão e SHA-256 fixos, actions fixadas por SHA, `permissions: contents: read`, secret `e2e-env` no lugar de `secrets: inherit` (que nunca chegava às steps), cache do AVD removido (podia guardar sessão logada), CA própria em vez da padrão do Hoverfly, redação de JUnit e debug, restauração do proxy anterior do macOS, `ai.baseUrl` proibido na config, licença MIT.
 
 ## Pendências abertas

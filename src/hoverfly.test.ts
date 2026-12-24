@@ -136,6 +136,26 @@ test("HoverflyController requires the CA certificate and key together", () => {
   assert.throws(() => new HoverflyController({ caCertPath: "ca.pem" }), /both the certificate and the key/);
 });
 
+test("start() reports the fatal log line Hoverfly writes to stdout", async () => {
+  await withTempDir(async (dir) => {
+    const bin = makeFakeBinary(
+      dir,
+      `#!/bin/sh\nprintf 'INFO Using memory backend\\n\\033[31mFATA\\033[0m Failed to start proxy: address already in use\\n'\nexit 1\n`,
+    );
+    const controller = new HoverflyController({
+      binary: bin,
+      fetchImpl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+
+    await assert.rejects(() => controller.start(), {
+      message:
+        "hoverfly exited early with code 1: FATA Failed to start proxy: address already in use",
+    });
+  });
+});
+
 test("start() rejects immediately when binary exits non-zero", async () => {
   await withTempDir(async (dir) => {
     const bin = makeFakeBinary(dir, "#!/bin/sh\necho 'port in use' >&2\nexit 2\n");

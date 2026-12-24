@@ -20,6 +20,8 @@ export interface MaestroRunOptions {
   includeTags?: string[];
   /** Skip flows matching these Maestro tags (`--exclude-tags`). */
   excludeTags?: string[];
+  /** Aborting it terminates Maestro and rejects the run. */
+  signal?: AbortSignal;
 }
 
 export function buildMaestroArgs(
@@ -70,6 +72,7 @@ export async function runMaestroFlow(
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
       env: options?.env ? { ...process.env, ...options.env } : process.env,
+      signal: options?.signal,
     });
 
     let stdout = "";
