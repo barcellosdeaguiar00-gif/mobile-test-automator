@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { Platform } from "./device.js";
 
 /** GitHub kills a cancelled job after about 10 s, and cleanup and redaction must run before that. */
 const KILL_AFTER_MS = 5_000;
@@ -13,6 +14,8 @@ export type MaestroResult = {
 export interface MaestroRunOptions {
   /** Flow environment variables passed both as `-e KEY=VALUE` flags and child process env. */
   env?: Record<string, string>;
+  /** Without a device, Maestro takes the first one of this platform, or of any platform when unset. */
+  platform?: Platform;
   /** Target Android serial or iOS Simulator UDID (`maestro --device <id> test ...`). */
   device?: string;
   /** Path to write a JUnit XML report (`--format junit --output <path>`). */
@@ -32,6 +35,10 @@ export function buildMaestroArgs(
   options?: MaestroRunOptions,
 ): string[] {
   const args: string[] = [];
+
+  if (options?.platform) {
+    args.push("--platform", options.platform);
+  }
 
   if (options?.device) {
     args.push("--device", options.device);
@@ -77,7 +84,8 @@ export async function runMaestroFlow(
 
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
-      env: options?.env ? { ...process.env, ...options.env } : process.env,
+      // The "new version" box is longer than the report excerpt and pushes the real error out of it.
+      env: { MAESTRO_DISABLE_UPDATE_CHECK: "true", ...process.env, ...options?.env },
     });
 
     // Not spawn's own `signal` option: it rejects while Maestro is still writing artifacts,

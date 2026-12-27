@@ -73,6 +73,7 @@ test("run() executes preflight BEFORE starting Hoverfly, loads simulation, runs 
       "flows/checkout.yaml",
       {
         configPath,
+        platform: "android",
         device: "emulator-5554",
         junitOutput: "reports/junit.xml",
         quiet: true,
@@ -108,7 +109,7 @@ test("run() executes preflight BEFORE starting Hoverfly, loads simulation, runs 
           timeline.push(`proxy:clear:${opts?.device}`);
         },
         runMaestroFn: async (flowPath, opts) => {
-          timeline.push(`maestro:${flowPath}:${opts?.device}:${opts?.junitOutput}`);
+          timeline.push(`maestro:${flowPath}:${opts?.platform}:${opts?.device}:${opts?.junitOutput}`);
           maestroEnv = opts?.env;
           return { passed: true, exitCode: 0, stdout: "ok", stderr: "" };
         },
@@ -122,7 +123,7 @@ test("run() executes preflight BEFORE starting Hoverfly, loads simulation, runs 
       "preflight:api",
       "hoverfly:start",
       `hoverfly:load:${simPath}`,
-      "maestro:flows/checkout.yaml:emulator-5554:reports/junit.xml",
+      "maestro:flows/checkout.yaml:android:emulator-5554:reports/junit.xml",
       "hoverfly:stop",
     ]);
   });

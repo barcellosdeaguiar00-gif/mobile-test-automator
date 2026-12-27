@@ -17,8 +17,9 @@ function withFakeBinary(
   return fn(path).finally(() => rmSync(dir, { recursive: true, force: true }));
 }
 
-test("buildMaestroArgs formats device, junit, debug-output, tags, and -e env flags", () => {
+test("buildMaestroArgs formats platform, device, junit, debug-output, tags, and -e env flags", () => {
   const args = buildMaestroArgs("flows/checkout.yaml", {
+    platform: "android",
     device: "emulator-5554",
     junitOutput: "reports/junit.xml",
     debugOutput: "reports/debug",
@@ -28,6 +29,8 @@ test("buildMaestroArgs formats device, junit, debug-output, tags, and -e env fla
   });
 
   assert.deepEqual(args, [
+    "--platform",
+    "android",
     "--device",
     "emulator-5554",
     "test",
@@ -65,6 +68,14 @@ test("passed: true and stdout/stderr/args captured on exit 0", async () => {
       assert.match(result.stderr, /warn/);
     },
   );
+});
+
+test("Maestro runs without its update notice, unless the user asks for it", async () => {
+  await withFakeBinary('#!/bin/sh\necho "disabled:$MAESTRO_DISABLE_UPDATE_CHECK"\n', async (bin) => {
+    assert.match((await runMaestroFlow("flow.yaml", undefined, bin)).stdout, /disabled:true/);
+    const asked = { env: { MAESTRO_DISABLE_UPDATE_CHECK: "false" } };
+    assert.match((await runMaestroFlow("flow.yaml", asked, bin)).stdout, /disabled:false/);
+  });
 });
 
 test("passed: false on exit 1", async () => {

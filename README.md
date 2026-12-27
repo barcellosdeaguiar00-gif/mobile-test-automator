@@ -10,7 +10,7 @@ Testes E2E mobile tradicionalmente exigem: (1) escrever e manter scripts de auto
 
 | Camada | Escolha | Por quê (resumo) |
 |---|---|---|
-| **Motor de execução** | [Maestro](https://maestro.dev) (YAML), com Appium como fallback avançado | Mesma sintaxe para Android+iOS, formato mais fácil de gerar/auto-curar por LLM, `runFlow` cobre pre-flight nativamente |
+| **Motor de execução** | [Maestro](https://maestro.dev) (YAML); Appium é o fallback previsto, ainda não implementado | Mesma sintaxe para Android+iOS, formato mais fácil de gerar/auto-curar por LLM, `runFlow` cobre pre-flight nativamente |
 | **Mock/passthrough** | [Hoverfly](https://hoverfly.io) (modo Spy) | Binário único em Go, sem JVM, encaixa num orquestrador Node sem processo Java extra; WireMock documentado como alternativa |
 | **Camada de IA** | 2 momentos: geração offline de teste (screenshot+a11y tree → YAML, via PR) e triagem pós-falha assíncrona (seletor quebrado vs. regressão real) | Execução em si fica 100% determinística — IA nunca decide nada durante a rodada |
 | **Pre-flight/login** | Fixture de sessão única (`preflight: login`), modos `api` e `ui`, sempre sessão real do backend | Fabricar token derruba a suíte inteira via auto-logout em 401; ver `docs/research/ai-layer.md` |
@@ -35,13 +35,13 @@ Detalhes em [`docs/architecture.md`](docs/architecture.md#modelo-de-distribuiç�
 
 - **Node.js 20+**
 - **Maestro CLI** (`maestro`) instalado e no `PATH`
-- **Hoverfly** (`hoverfly`) no `PATH` — opcional se você rodar sem mocks usando `--no-hoverfly`
+- **Hoverfly 1.12.17 ou mais novo** (`hoverfly`) no `PATH` — opcional se você rodar sem mocks usando `--no-hoverfly`
 - **Emulador Android** (`adb` conectado) **ou iOS Simulator** (`xcrun simctl` booted no macOS)
 
-Instale a ferramenta antes de usar os comandos `npx` abaixo. Sem isso, o `npx` procuraria o nome no registro do npm:
+Instale a ferramenta antes de usar os comandos `npx` abaixo:
 
 ```bash
-npm install --save-dev --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+npm install --save-dev mobile-test-automator
 ```
 
 ### 1. Verificar o ambiente local (`doctor`)
@@ -90,6 +90,7 @@ npx mobile-test-automator run examples/smoke-flow.yaml \
 ```
 
 - `--report` e `--report-json` geram os relatórios Markdown e JSON em qualquer desfecho (pass, fail ou erro).
+- Para mocks em rotas **HTTPS**, o dispositivo precisa confiar na CA do Hoverfly: veja o [Passo 4 do guia](docs/adoption-guide.md#passo-4-certificado-ca-do-hoverfly-https). No iOS Simulator, troque `--android-proxy` por `--ios-proxy`.
 - `--capture-device-logs` coleta logs nativos de crash (`adb logcat` / `simctl log`) em caso de falha.
 - Adicione `--triage-on-failure` (com `ANTHROPIC_API_KEY` ou `OPENAI_API_KEY` configurada) para anexar automaticamente a causa raiz provável ao relatório em caso de falha.
 - Adicione `--no-hoverfly` para rodar diretamente contra o backend real sem iniciar o proxy Hoverfly.
@@ -138,6 +139,8 @@ npx mobile-test-automator run examples/smoke-flow.yaml \
   - [`language-architecture.md`](docs/research/language-architecture.md) — por que TypeScript/Node.js para o orquestrador.
 
 ## Status
+
+O workflow reutilizável é testado nos runners do GitHub com uma rota HTTPS mockada e uma em passthrough: Android (API 34) em `ubuntu-latest` e iOS em `macos-15-intel`. O runner arm64 `macos-15`, padrão para consumidores, ainda não foi validado, porque o GitHub não o tem alocado para este repositório.
 
 Núcleo do orquestrador, Camada de IA e DX local implementados em `src/` (CLI com `doctor`, `init login`, `run`, `generate`, `triage`, `device trust-cert|proxy-set|proxy-clear`; `preflight` `api`/`ui`; wrappers de Maestro/Hoverfly; providers multimodais Anthropic/OpenAI sem SDKs extras; relatórios sempre ativos de execução `e2e-report.md` + `e2e-report.json` + `$GITHUB_STEP_SUMMARY` com parsing de JUnit XML, triagem automática pós-falha e captura de logs nativos de crash via `adb logcat`/`simctl log`; exemplos locais em `examples/`; GitHub Action standalone e workflow reutilizável de Camada 3). Pendências conhecidas e próximos passos: [`docs/next-steps.md`](docs/next-steps.md).
 

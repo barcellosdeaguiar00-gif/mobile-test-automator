@@ -1,99 +1,37 @@
 # Status da integração nos repos consumidores (MyMovieList e MyMovieList-iOS)
 
-Escrito em 2026-11-28, sessão interrompida porque o computador do usuário ia entrar em repouso.
-Isto é o handoff para quem continuar (outro agente ou a mesma sessão depois).
+Atualizado em 2026-12-27. Handoff para quem continuar (pessoa ou agente).
 
-## O que já está prontо e validado
+**Bloqueio atual:** a `v0.2.0` ainda precisa ser publicada (item 0 de [`next-steps.md`](./next-steps.md)). A `v1` anterior a ela não funciona.
 
-- `mobile-test-automator` está no estado final decidido nesta sessão: `main` em `5d0cdcb`
-  (inclui `--ios-proxy`, `prepare` script, Actions access = `user`), tags `v0.1.0` e `v1`
-  publicadas no GitHub.
-- Smoke tests manuais (fora de CI) já rodaram com sucesso contra os 3 alvos, usando os
-  `.maestro/` flows que **já existem** em cada repo consumidor (nenhum flow novo foi
-  necessário para o teste básico de Home):
-  - `MyMovieList` Android (`br.com.mymovieslist`) — PASS no flow de Home quando rodado
-    "aquecido"; FAIL recorrente em cold-start/API 36 (ver bugs abaixo, não é bug da
-    ferramenta).
-  - `MyMovieList/iosApp` (KMP Compose Multiplatform, `br.com.mymovieslist.iosApp`) — Home
-    PASS; navegação entre tabs **crasha o app** (ver bug abaixo).
-  - `MyMovieList-iOS` (Swift nativo, `com.barcellosdeaguiar.MyMovieList`) — Home e tabs
-    PASS, incluindo com `--ios-proxy` + mock Hoverfly interceptando a chamada real da TMDB.
+Nenhum dos dois repos tem ainda um workflow chamando o `mobile-test-automator`.
 
-## Bugs reais encontrados nos apps consumidores (não é bug do mobile-test-automator)
+## `MyMovieList-iOS` (Swift nativo): push direto, sem PR
 
-1. **`MyMovieList` Android — `.maestro/tab_navigation.yaml`**: usa `tapOn: point "50%,97%"` etc.
-   Na API 36 (AVD `Medium_Phone_API_36.1`), `y=97%` cai na gesture bar do sistema em vez da
-   bottom nav do app (que está em `~93%`). Corrigir o `y` no flow, ou — melhor — adicionar
-   `Modifier.testTag(...)` nos itens da bottom nav (`BottomNavigation.kt`) e trocar os
-   seletores de posição por `id:`/`text:`, que é mais robusto a mudanças de layout/API level.
-2. **`MyMovieList` Android — cold start**: `home_loads_popular_movies.yaml` tem
-   `timeout: 15000`, mas o cold-start do `app-debug.apk` (verificação ART) pode levar ~18s+
-   no emulador local (ainda mais com o AVD com pouco espaço em disco — visto 96% cheio,
-   242MB livres, durante esta sessão). Subir o timeout para ~25000 ou aquecer o processo
-   antes do assert resolveria o flake.
-3. **`MyMovieList/iosApp` (KMP iOS) — crash real (SIGABRT) ao navegar entre tabs.**
-   Stack trace: `kfun:androidx.compose.ui.uikit.PlistSanityCheck.PlistSanityCheck$performIfNeeded$1.invoke`
-   lança uma `ObjHeader` não tratada que vira `abort()`. Isso é uma checagem de sanidade do
-   Compose Multiplatform-iOS sobre o `Info.plist` do target `iosApp` (normalmente indica uma
-   chave obrigatória ausente/errada, ex. relacionada a `UIViewController`/status bar). Precisa
-   de investigação própria dentro do repo `MyMovieList` — fora do escopo desta ferramenta.
-   O crash report completo (`crash-report.txt`) foi capturado automaticamente pelos debug
-   artifacts do `mobile-test-automator`/Maestro durante o teste.
+- Branch principal: `master`. Push direto autorizado pelo dono.
+- App `com.barcellosdeaguiar.MyMovieList`. Home e abas passaram localmente, inclusive com `--ios-proxy` e mock do Hoverfly no lugar da TMDB.
+- Flows prontos em `.maestro/`. O secret `TMDB_API_KEY` já está configurado.
 
-## O que NÃO foi feito ainda (pendente)
+Próximos passos:
 
-Nenhum dos dois repos consumidores tem hoje:
-- Um workflow de CI chamando o `mobile-test-automator` (nem reutilizável, nem standalone).
-- Um `mobile-test-automator.config.json` próprio.
-- As correções dos bugs acima.
+1. Criar uma simulação Hoverfly para as rotas da TMDB, para o teste não depender da API real.
+2. Criar `.github/workflows/mobile-e2e.yml`: um job gera o `.app` para o Simulator e outro chama o workflow reutilizável (`@v1`) com `run-android: false`, `trust-hoverfly-ca: true`, `simulation-path` e, se não houver runner arm64, `ios-runner: macos-15-intel`.
+3. Conferir a execução no GitHub.
 
-### Próximos passos exatos para `MyMovieList` (KMP) — ABRIR PR, NÃO FAZER MERGE
+## `MyMovieList` (KMP, Android + iOS): abrir PR, não fazer merge
 
-> O usuário só tem permissão de merge numa outra máquina — deixar o PR aberto pra ele
-> mergear na segunda-feira.
+Esta conta só tem leitura; o dono faz o merge por outra conta. Os flows `.maestro/` existem apenas em commits locais da branch `app/kmp-migration`, ainda não enviados.
 
-1. Criar uma branch nova (`feature/mobile-e2e-ci` ou similar) a partir de `main`.
-2. Corrigir os 2 bugs de flow acima em `.maestro/tab_navigation.yaml` e
-   `.maestro/home_loads_popular_movies.yaml` (ajuste de `y`/timeout — fix rápido, ou a
-   alternativa mais robusta de `testTag`/`contentDescription`).
-3. Adicionar um workflow `.github/workflows/mobile-e2e.yml` novo (ou job dentro do existente
-   `android_build_test.yml`) chamando:
-   ```yaml
-   jobs:
-     e2e:
-       uses: barcellosdeaguiar00-gif/mobile-test-automator/.github/workflows/mobile-e2e.yml@v1
-       with:
-         flow-path: .maestro
-         run-ios: true
-         ios-simulator-device: "iPhone 17"
-         # android-apk-path / ios-app-path: apontar pro output do build existente do CI,
-         # ou deixar os jobs buildarem antes (ver android_build_test.yml pra referência de
-         # como já builda o APK e o .app hoje)
-   ```
-   (Conferir `docs/adoption-guide.md` do `mobile-test-automator` pra o guia completo de
-   inputs — já tem uma tabela completa lá.)
-4. Rodar local antes de commitar: `node <checkout-do-mobile-test-automator>/dist/cli.js doctor`
-   pra garantir ambiente, e um `run` manual contra os flows corrigidos.
-5. `gh pr create` — **não mergear**.
+Bugs do app e dos flows (não da ferramenta):
 
-### Próximos passos exatos para `MyMovieList-iOS` (Swift nativo) — PUSH DIRETO, SEM PR
+1. **Android, `tab_navigation.yaml`:** toca em `y=97%`, que na API 36 cai na barra de gestos (a barra do app fica em ~93%). O melhor é adicionar `Modifier.testTag(...)` em `BottomNavigation.kt` e usar `id:`.
+2. **Android, `home_loads_popular_movies.yaml`:** o `timeout: 15000` é curto para o cold start do `app-debug.apk` (~18 s). Usar 25000 ou mais.
+3. **iOS (`iosApp`), crash real (SIGABRT) ao trocar de aba:** vem do `PlistSanityCheck` do Compose Multiplatform, que normalmente aponta uma chave ausente ou errada no `Info.plist`.
 
-1. Adicionar `.github/workflows/mobile-e2e.yml` chamando o mesmo workflow reutilizável
-   (`@v1`), usando o `Makefile` existente (`make build`/`make run`) pra gerar o `.app` antes.
-   Esse repo já está saudável (Home + tabs passam, inclusive com `--ios-proxy` + mock) — é
-   só wiring de CI, sem bugs pra corrigir antes.
-2. Commitar e dar `git push` direto na branch principal (autorizado pelo usuário).
+Próximos passos:
 
-## Estado do ambiente local (pode não sobreviver ao repouso da máquina)
+1. Corrigir os três bugs em uma branch nova.
+2. Adicionar o workflow, como no repo iOS, com os dois jobs de build.
+3. Rodar localmente antes de enviar e abrir o PR, **sem mergear**.
 
-- Emulador Android `Medium_Phone_API_36.1` (`emulator-5554`) estava rodando em background
-  nesta sessão — se a máquina dormir, precisa rebootar com:
-  `emulator -avd Medium_Phone_API_36.1 -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim &`
-  (precisa `export PATH="$PATH:$HOME/Library/Android/sdk/platform-tools:$HOME/Library/Android/sdk/emulator"`)
-- Simulador iOS `iPhone 17` (`357E0266-FD1E-43E8-8DAE-96E275E7F1B6`) estava booted com os
-  dois apps instalados (`com.barcellosdeaguiar.MyMovieList` nativo e
-  `br.com.mymovieslist.iosApp` do KMP).
-- Maestro, Hoverfly e XcodeGen/SwiftLint/SwiftFormat já instalados globalmente nesta
-  máquina (`brew`/curl) — não precisa reinstalar.
-- O disco do AVD Android está quase cheio (96%, 242MB livres) — se continuar dando
-  flake/timeout mesmo "aquecido", considerar criar um AVD novo com mais espaço.
+A tabela completa de inputs está em [`adoption-guide.md`](./adoption-guide.md).

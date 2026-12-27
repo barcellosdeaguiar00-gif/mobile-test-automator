@@ -274,6 +274,7 @@ test("runPreflight ui mode runs Maestro login flow with interpolated env", async
   let seenFlow = "";
   let seenEnv: Record<string, string> | undefined;
   let seenDevice: string | undefined;
+  let seenPlatform: string | undefined;
 
   const result = await runPreflight(
     {
@@ -286,8 +287,10 @@ test("runPreflight ui mode runs Maestro login flow with interpolated env", async
     {
       env: { QA_EMAIL: "qa@example.com", QA_PASS: "pass123" },
       device: "emulator-5554",
+      platform: "android",
       runFlow: async (flowPath, options) => {
         seenFlow = flowPath;
+        seenPlatform = options?.platform;
         seenEnv = options?.env;
         seenDevice = options?.device;
         return { passed: true, exitCode: 0, stdout: "ok", stderr: "" };
@@ -298,6 +301,7 @@ test("runPreflight ui mode runs Maestro login flow with interpolated env", async
   assert.equal(seenFlow, "flows/preflight-login.yaml");
   assert.deepEqual(seenEnv, { LOGIN_EMAIL: "qa@example.com", LOGIN_PASS: "pass123" });
   assert.equal(seenDevice, "emulator-5554");
+  assert.equal(seenPlatform, "android");
   assert.deepEqual(result, { mode: "ui", env: {} });
 });
 

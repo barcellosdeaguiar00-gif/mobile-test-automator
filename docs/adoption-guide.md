@@ -95,29 +95,31 @@ Para usar um checkout local em vez de uma tag publicada:
    npm install --save-dev /caminho/para/mobile-test-automator/mobile-test-automator-0.1.0.tgz
    ```
 
-> **Distribuição:** o pacote **não** está no npm. Não use `mobile-test-automator@latest`: o nome não nos pertence no registry.
+> **Distribuição:** a CLI está no npm. O workflow reutilizável e a Action vêm das tags deste repositório:
 > - O workflow reutilizável instala a CLI do mesmo commit referenciado em `uses:`, sem passar pelo npm.
-> - A Action fina ([`action.yml`](../action.yml)) exige `dist/action-entry.cjs`, que só existe em tags de release que o incluam. As tags `v1`/`v0.1.0` atuais ainda **não** o incluem.
+> - A Action fina ([`action.yml`](../action.yml)) exige `dist/action-entry.cjs`, que só existe em tags de release a partir da `v0.2.0`.
 
-### Cenário B — Instalação pelo GitHub (tag de release)
-
-> O npm 12 bloqueia dependências git por padrão; `--allow-git=root` libera só a que você pediu. O aviso `install scripts blocked` pode ser ignorado: o npm já compila o pacote ao baixá-lo do Git.
+### Cenário B — Instalação pelo npm
 
 - **Repositório com `package.json`:**
 
   ```bash
-  npm install --save-dev --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+  npm install --save-dev mobile-test-automator
   npx mobile-test-automator doctor
   ```
 
 - **Repositório nativo sem `package.json`:**
 
   ```bash
-  npx --yes --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1 doctor --platform android
+  npx --yes mobile-test-automator doctor --platform android
   # ou instalação global pontual em ambiente local/CI:
-  npm install -g --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1
+  npm install -g mobile-test-automator
   mobile-test-automator --help
   ```
+
+  Em CI, fixe a versão (`mobile-test-automator@0.2.0`).
+
+- **Direto do GitHub**, para usar um commit que ainda não está no npm: `npm install --save-dev --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#<sha>`. O npm 12 bloqueia dependências git por padrão, e `--allow-git=root` libera só a que você pediu. O aviso `install scripts blocked` pode ser ignorado: o npm já compila o pacote ao baixá-lo do Git.
 
   E no GitHub Actions, referencie diretamente o workflow reutilizável de Camada 3 ou a Action fina de Camada 2 (ver seção 5).
 
@@ -246,6 +248,8 @@ Use quando não existir endpoint direto de autenticação ou o login depender de
 | `hoverfly.adminPort` | `number` (1–65535) | Não (`8888` padrão) | Porta da API admin do Hoverfly |
 | `hoverfly.simulationPath` | `string` | Não | Caminho padrão para o JSON de simulação Hoverfly |
 | `hoverfly.androidProxy` | `boolean` | Não | Configura proxy global no Android após o pre-flight |
+| `hoverfly.iosProxy` | `boolean` | Não | Configura o proxy do macOS, usado pelo iOS Simulator, após o pre-flight (só com `--platform ios`) |
+| `hoverfly.iosNetworkService` | `string` | Não (`"Wi-Fi"` padrão) | Serviço de rede do macOS usado por `iosProxy` |
 | `hoverfly.caCertPath` / `hoverfly.caKeyPath` | `string` | Não | CA própria usada pelo Hoverfly para interceptar HTTPS (informe os dois; ou `--hoverfly-cert`/`--hoverfly-key`) |
 | `ai.provider` | `"anthropic"` \| `"openai"` | Não | Provedor LLM padrão para `generate`, `triage` e `--triage-on-failure` |
 | `ai.model` | `string` | Não | Modelo LLM (padrão interno: `claude-sonnet-5-6` / `gpt-6-luna`). Omita para acompanhar o padrão da ferramenta: modelos fixados deixam de funcionar quando o provedor os aposenta |
@@ -374,6 +378,8 @@ Para interceptar HTTPS, gere uma CA **própria**. Não confie na CA padrão do H
        --cert e2e/certs/hoverfly-ca.pem
      ```
 
+     No Android 14+, rode de novo a cada boot do emulador: a CA é montada em memória. Imagens Google Play não servem, pois não permitem `adb root`.
+
    - **iOS Simulator (macOS, com simulador booted ou informando `--device <UDID>`):**
 
      ```bash
@@ -425,6 +431,7 @@ mobile-test-automator run e2e/flows/smoke-flow.yaml \
 mobile-test-automator run e2e/flows/smoke-flow.yaml \
   --config mobile-test-automator.config.json \
   --platform ios \
+  --ios-proxy \
   --junit reports/ios-junit.xml \
   --debug-output reports/ios-debug \
   --report reports/e2e-report.md \
@@ -453,13 +460,15 @@ mobile-test-automator triage \
 
 ## 5. Integração no GitHub Actions (CI do repositório adotante)
 
-> **Pré-requisito de versão:** substitua `<org>` por `barcellosdeaguiar00-gif` e use uma tag de release posterior à `v0.1.0` (a `v1` atual ainda aponta para ela e o workflow dela não funciona).
+> **Pré-requisito de versão:** substitua `<org>` por `barcellosdeaguiar00-gif` e use a `v0.2.0` ou mais nova. O workflow e a Action da `v0.1.0` não funcionam. A tag `v1` acompanha a release mais recente a partir da `v0.2.0`.
 
 > **Fixe por SHA:** `@v1` é uma tag móvel. Para que ninguém possa trocar o código que recebe seus secrets, prefira o SHA completo do commit da release (`@<sha> # v0.2.0`) e deixe o Dependabot atualizá-lo.
 
 ### Opção 1 (Recomendada) — Workflow reutilizável de Camada 3 (`workflow_call`)
 
-O workflow reutilizável [`.github/workflows/mobile-e2e.yml`](../.github/workflows/mobile-e2e.yml) já orquestra dois jobs paralelos (**Android** em `ubuntu-latest` com KVM e **iOS** em `macos-15`) mais um job **report** que consolida os JUnit XMLs com `dorny/test-reporter@v1`.
+O workflow reutilizável [`.github/workflows/mobile-e2e.yml`](../.github/workflows/mobile-e2e.yml) já orquestra dois jobs paralelos (**Android** em `ubuntu-latest` com KVM e **iOS** em `macos-15`) mais um job **report** que consolida os JUnit XMLs com `dorny/test-reporter`.
+
+> **iOS cancelado sem rodar nenhum step?** O GitHub nem sempre aloca um runner arm64 (`The job was not acquired by Runner of type hosted`). Use `ios-runner: macos-15-intel`, que tem o mesmo Xcode e simulador. É mais lento: nosso self-test leva de 12 a 18 minutos nele.
 
 Crie `.github/workflows/mobile-e2e.yml` no repositório adotante:
 
@@ -542,7 +551,7 @@ jobs:
 
 > **Como funcionam `android-apk-artifact` e `ios-app-artifact`:** quando informados, os jobs `android` e `ios` do workflow reutilizável baixam o respectivo artifact para a raiz do workspace (`path: .`) logo após o `checkout`. Por isso, `android-apk-path: app-debug.apk` e `ios-app-path: MyApp.app` apontam para o caminho relativo resultante dentro do artifact baixado (se o binário já estiver no repositório em vez de vir de um job de build, omita `android-apk-artifact`/`ios-app-artifact` e informe o caminho direto no workspace).
 >
-> **Proxy no iOS Simulator no CI:** o workflow passa `--android-proxy` (job `android`) ou `--ios-proxy` (job `ios`) automaticamente quando `skip-hoverfly` é `false`. No job `ios`, isso detecta o serviço de rede ativo e configura o proxy do macOS do runner `macos-15` para `127.0.0.1:8500` (onde o Hoverfly escuta) e o remove ao final; defina `skip-hoverfly: true` se a suíte iOS não usar mocks.
+> **Proxy no iOS Simulator no CI:** o workflow passa `--android-proxy` (job `android`) ou `--ios-proxy` (job `ios`) automaticamente quando `skip-hoverfly` é `false`. No job `ios`, isso detecta o serviço de rede ativo e configura o proxy do macOS do runner para `127.0.0.1:8500` (onde o Hoverfly escuta) e o remove ao final; defina `skip-hoverfly: true` se a suíte iOS não usar mocks.
 
 #### Tabela completa de inputs do `workflow_call` (`.github/workflows/mobile-e2e.yml`)
 
@@ -562,7 +571,7 @@ jobs:
 | `trust-hoverfly-ca` | `boolean` | Não | `false` | Gera uma CA para o job, confia nela no device e a usa para interceptar HTTPS |
 | `run-android` | `boolean` | Não | `true` | Habilita/desabilita o job Android |
 | `run-ios` | `boolean` | Não | `true` | Habilita/desabilita o job iOS |
-| `skip-hoverfly` | `boolean` | Não | `false` | Pula inicialização do Hoverfly (e não configura `--android-proxy`) |
+| `skip-hoverfly` | `boolean` | Não | `false` | Pula inicialização do Hoverfly (e não configura `--android-proxy` nem `--ios-proxy`) |
 | `skip-preflight` | `boolean` | Não | `false` | Pula etapa de pre-flight login |
 | `triage-on-failure` | `boolean` | Não | `false` | Executa triagem assíncrona por IA após falha determinística |
 | `capture-device-logs` | `boolean` | Não | `true` | Captura logs nativos (`adb logcat` / `simctl log`) em falha |
@@ -603,6 +612,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
+          # Em macos-15-intel, use hoverfly_bundle_OSX_amd64.zip com o SHA-256 de scripts/install-tools.sh.
           curl -fsSL https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.13.0/maestro.zip -o maestro.zip
           curl -fsSL https://github.com/SpectoLabs/hoverfly/releases/download/v1.12.18/hoverfly_bundle_OSX_arm64.zip -o hoverfly.zip
           shasum -a 256 -c - <<'SUMS'
@@ -636,7 +646,7 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" MyApp.app
-          npx --yes --allow-git=root github:barcellosdeaguiar00-gif/mobile-test-automator#v1 device trust-cert \
+          npx --yes mobile-test-automator@0.2.0 device trust-cert \
             --platform ios \
             --device "$UDID" \
             --cert e2e/certs/hoverfly-ca.pem
@@ -704,11 +714,12 @@ Use a Action (`uses: <org>/mobile-test-automator@v1`) quando o seu workflow gere
           script: bash e2e/run-android.sh
 ```
 
-Conteúdo de `e2e/run-android.sh`:
+Conteúdo de `e2e/run-android.sh` (com Maestro e Hoverfly já instalados e a CA gerada, como no job iOS acima, usando `hoverfly_bundle_linux_amd64.zip`):
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
+npm install -g mobile-test-automator@0.2.0
 adb install -r app-debug.apk
 mobile-test-automator device trust-cert \
   --platform android \
@@ -796,6 +807,9 @@ O `mobile-test-automator` coleta automaticamente valores das variáveis referenc
 - `device.log` (`adb logcat` / `simctl log`)
 - `e2e-report.md` e `$GITHUB_STEP_SUMMARY`
 - `e2e-report.json` e relatórios do comando `triage`
+- JUnit XML e arquivos de texto do `--debug-output`
+
+> **Atenção às variáveis `MAESTRO_*`:** o Maestro copia todas elas para `commands.json`, dentro do `--debug-output`. O workflow reutilizável já redige as que vêm do `e2e-env`. Na Action ou na CLI, liste os nomes das que são secretas em `MTA_SECRET_ENV_NAMES`, separados por espaço (ex.: `MTA_SECRET_ENV_NAMES="MAESTRO_PASSWORD MAESTRO_PIN"`).
 
 ---
 
@@ -807,9 +821,15 @@ Ao executar com `--report`, `--report-json`, `--junit`, `--debug-output`, `--cap
 |---|---|
 | `e2e-report.md` e `$GITHUB_STEP_SUMMARY` | Resumo legível para humanos direto na aba Summary do GitHub Actions: status geral, duração, status do preflight/Hoverfly, tabela de casos JUnit, caminhos de logs/screenshots e bloco de triagem por IA (quando habilitado). |
 | `e2e-report.json` (`schemaVersion: "1.0"`) | Contrato JSON estruturado e validado via Zod (`executionReportSchema`), sempre gerado mesmo em erro ou falha. |
-| JUnit XML (`--junit`) | Padrão `junit` emitido pelo Maestro e consolidado no GitHub Checks via `dorny/test-reporter@v1`. |
+| JUnit XML (`--junit`) | Padrão `junit` emitido pelo Maestro e consolidado no GitHub Checks via `dorny/test-reporter`. |
 | `device.log` (`--capture-device-logs`) | Captura em caso de falha do Maestro (até 400 linhas / 128 KiB finais): `adb logcat -d -t 400` no Android ou `xcrun simctl spawn <device> log show --last 2m --style compact` (só processos de apps instalados, sem os do sistema) no iOS, gravado dentro de `--debug-output` (ou ao lado do relatório). |
 | Pasta `--debug-output` | Screenshots de falha, dumps de hierarquia e logs internos do Maestro. |
+
+### Códigos de saída da CLI (`run`)
+
+- `0`: o flow passou.
+- `1`: o flow falhou ou houve erro de execução.
+- `129`, `130` ou `143`: execução interrompida por SIGHUP, SIGINT (Ctrl+C) ou SIGTERM. O relatório sai com `status: "error"`, sem triagem de IA, e o proxy é desfeito.
 
 ### Como um desenvolvedor ou agente de IA consome `e2e-report.json`
 
