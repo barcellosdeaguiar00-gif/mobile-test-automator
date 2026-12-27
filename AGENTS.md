@@ -32,7 +32,7 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 | `scripts/install-tools.sh`, `scripts/load-e2e-env.sh` | Pinned + checksummed Maestro/Hoverfly install (bump version and SHA-256 together) and `e2e-env` secret loading for the reusable workflow. |
 | `scripts/release.sh` | Tags a release: builds and tests `origin/main` in a temporary worktree, commits `dist/` on the tag only, moves the major tag, prints the publish command. |
 | `scripts/android-e2e.sh` | Bash body of the Android emulator step (the emulator action runs each `script:` line in a separate `sh`). |
-| `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`). |
+| `.github/workflows/ci.yml` | Repo CI (`npm ci`, `npm run build`, `npm test`), then installs and audits the packed CLI as a consumer would. |
 | `docs/architecture.md` | Layer diagram & distribution model (adopters install CLI/Action, never clone this repo). |
 | `docs/adoption-guide.md` | Step-by-step adoption & integration guide for human engineers and AI agents (local setup, config, Hoverfly CA, Layer 2/3 GitHub Actions, secrets, artifacts, validation checklist). |
 | `docs/app-requirements.md` | Checklist for adopting apps (`testTag`/`accessibilityIdentifier`, CA cert trust, pre-flight channel, clean state). |
@@ -49,6 +49,8 @@ Quick-reference index so any AI agent can resume work on `mobile-test-automator`
 ## Commands & Conventions
 - `npm run build && npm test` — always build before testing (`npm test` runs compiled JS in `dist/` via `node --test dist/*.test.js dist/ai/*.test.js`, including the isolated Action bundle smoke test; Node 20 cannot expand globs itself, so list new test directories in that script).
 - `npm run build` — compiles TypeScript (`tsc`, `strict: true`, ESM `NodeNext`) to `dist/` and bundles the standalone GitHub Action to `dist/action-entry.cjs` (`esbuild`). Note: `dist/` is gitignored on `main` and only committed on published Action release tags.
+- **npm package = CLI only**: `@actions/core` is a dev dependency bundled into the Action, which consumers use from the git tag. Do not move it to `dependencies`.
+- **Releases**: `scripts/release.sh vX.Y.Z` (0.x also moves `v1`), then `npm publish` from a checkout of that tag. `main` keeps its old `version`.
 - **Zod v4 (`^4.6.7`)**: use 2-argument `z.record(keySchema, valueSchema)` and `z.ZodType` (not deprecated `z.ZodTypeAny`).
 - `node dist/cli.js --help` — inspect CLI commands/options.
 

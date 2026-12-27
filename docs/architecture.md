@@ -2,6 +2,8 @@
 
 Diagrama de camadas com as tecnologias decididas em `docs/research/*.md`.
 
+> **O que existe hoje:** tudo, exceto o Appium, o helper Kotlin e o driver XCUITest do Appium, que são caminhos previstos e ainda não implementados. No iOS, o Maestro usa o próprio driver XCTest.
+
 ```mermaid
 flowchart TB
     subgraph CI["Camada CI — GitHub Actions (runners hospedados pelo GitHub)"]
@@ -68,9 +70,9 @@ flowchart TB
    - **Fixture de pre-flight**, para reaproveitar login/sessão entre specs.
    - **Núcleo de execução**, 100% determinístico — nenhuma IA decide nada durante a rodada de testes.
    - **IA de triagem**, só depois de uma falha, pra classificar seletor quebrado vs. regressão real.
-3. **Motor de teste:** Maestro é o caminho principal (YAML único para Android/iOS); Appium entra como fallback quando o Maestro não cobre o caso.
+3. **Motor de teste:** Maestro é o caminho principal (YAML único para Android/iOS); Appium é o fallback previsto para quando o Maestro não cobrir o caso (não implementado).
 4. **Virtualização de serviço:** Hoverfly roda como binário único em Go (sem dependência de JVM), controlado via API HTTP pelo orquestrador, em modo Spy — serve o que está simulado e repassa (passthrough) para o serviço real quando a rota não está mapeada.
-5. **Cola nativa:** pequenos componentes que vivem fora do TS — um helper Kotlin para Android (só se o `adb`/UIAutomator2 não bastar) e o driver XCUITest já existente do Appium para iOS (evitando escrever um WebDriverAgent do zero).
+5. **Cola nativa (prevista, não implementada):** pequenos componentes que vivem fora do TS — um helper Kotlin para Android (só se o `adb`/UIAutomator2 não bastar) e o driver XCUITest já existente do Appium para iOS (evitando escrever um WebDriverAgent do zero).
 6. **Apps sob teste:** o app Android (Compose) e o app iOS (SwiftUI) do time, inalterados pelo produto — só instrumentados externamente.
 
 ## Modelo de distribuição/integração
