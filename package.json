@@ -1,6 +1,6 @@
 {
   "name": "mobile-test-automator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic mobile E2E tests with Maestro, Hoverfly mocking and offline AI triage",
   "license": "MIT",
   "repository": {
