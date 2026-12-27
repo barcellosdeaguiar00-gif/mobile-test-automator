@@ -365,7 +365,7 @@ Para interceptar HTTPS, gere uma CA **própria**. Não confie na CA padrão do H
 
    Passe `--hoverfly-cert e2e/certs/hoverfly-ca.pem --hoverfly-key e2e/certs/hoverfly-ca.key` no `run`, ou defina `hoverfly.caCertPath` e `hoverfly.caKeyPath` na config. No workflow reutilizável, `trust-hoverfly-ca: true` faz tudo isso com uma CA descartável por job.
 
-   Se você já confiou na CA padrão em um Simulator, remova-a com `xcrun simctl keychain <UDID> reset`.
+   Se você já confiou na CA padrão em um Simulator, remova-a com `xcrun simctl erase <UDID>`, que apaga todo o conteúdo do Simulator. O comando `simctl keychain <UDID> reset` **não** remove a confiança (verificado no iOS 26.5).
 
 2. **Confiar no certificado no dispositivo/simulador:**
 
@@ -394,6 +394,8 @@ Para interceptar HTTPS, gere uma CA **própria**. Não confie na CA padrão do H
    - **iOS Simulator (`--ios-proxy`):** o iOS Simulator compartilha a pilha de rede do host macOS (por isso o Hoverfly escuta em `127.0.0.1:8500` no host, não num endereço especial como o `10.0.2.2` do Android). Passar `--ios-proxy` em `mobile-test-automator run` (ou definir `"iosProxy": true` em `hoverfly` no config) configura automaticamente o proxy HTTP/HTTPS do serviço de rede ativo do macOS (padrão `"Wi-Fi"`, configurável via `--ios-network-service` ou `hoverfly.iosNetworkService`) via `networksetup`, depois do pre-flight, e o remove no `finally` — mesma garantia que o `--android-proxy` já oferece. Os helpers manuais equivalentes são `mobile-test-automator device proxy-set --platform ios` e `mobile-test-automator device proxy-clear --platform ios`.
      - **Alternativa — proxy explícito no build de QA do app iOS:** se preferir não tocar o proxy do macOS, configure o cliente HTTP / `URLSessionConfiguration.connectionProxyDictionary` do build de QA/testes para apontar para `127.0.0.1:8500`.
      - **Execução sem mocks (`--no-hoverfly`):** quando a suíte iOS não precisar de stubs do Hoverfly, passe `--no-hoverfly` (ou `skip-hoverfly: true` no CI) para o app falar direto com o backend sem proxy.
+
+   > **O mock parece não ter efeito?** O app pode estar mostrando uma resposta em cache de uma execução anterior. Use `launchApp: { clearState: true }` no flow.
 
 4. **Rodando inicialmente sem mocks (`--no-hoverfly`):**
 
