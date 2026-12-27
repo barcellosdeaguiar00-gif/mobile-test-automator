@@ -353,6 +353,8 @@ jobs:
           merge-multiple: true
 
       - name: Publish consolidated JUnit report
+        # GitHub gives pull requests from forks a read-only token, which cannot create the check.
+        if: ${{ !github.event.pull_request.head.repo.fork }}
         uses: dorny/test-reporter@d61b558e8df85cb60d09ca3e5b09653b4477cea7 # v1
         with:
           name: Mobile E2E Results (Android + iOS)

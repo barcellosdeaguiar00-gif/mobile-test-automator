@@ -468,7 +468,7 @@ mobile-test-automator triage \
 
 ### Opção 1 (Recomendada) — Workflow reutilizável de Camada 3 (`workflow_call`)
 
-O workflow reutilizável [`.github/workflows/mobile-e2e.yml`](../.github/workflows/mobile-e2e.yml) já orquestra dois jobs paralelos (**Android** em `ubuntu-latest` com KVM e **iOS** em `macos-15`) mais um job **report** que consolida os JUnit XMLs com `dorny/test-reporter`.
+O workflow reutilizável [`.github/workflows/mobile-e2e.yml`](../.github/workflows/mobile-e2e.yml) já orquestra dois jobs paralelos (**Android** em `ubuntu-latest` com KVM e **iOS** em `macos-15`) mais um job **report** que consolida os JUnit XMLs com `dorny/test-reporter`. Em PRs de forks essa consolidação é pulada, porque o GitHub dá a eles um token só de leitura; os relatórios continuam no resumo e nos artefatos.
 
 > **iOS cancelado sem rodar nenhum step?** O GitHub nem sempre aloca um runner arm64 (`The job was not acquired by Runner of type hosted`). Use `ios-runner: macos-15-intel`, que tem o mesmo Xcode e simulador. É mais lento: nosso self-test leva de 12 a 18 minutos nele.
 
