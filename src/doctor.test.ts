@@ -417,6 +417,23 @@ test("skipHoverfly passes when hoverfly binary is absent, and checkAi turns miss
   }
 });
 
+test("several Android devices are a warning, because Maestro takes the first one", async () => {
+  const healthy = makeHealthyExec();
+  const report = await runDoctor({
+    platform: "android",
+    exec: async (binary, args) =>
+      binary === "adb" && args[0] === "devices"
+        ? { exitCode: 0, stdout: "List of devices attached\nR5CX123\tdevice\nemulator-5554\tdevice\n", stderr: "" }
+        : healthy(binary, args),
+    env: {},
+  });
+
+  const check = findCheck(report.checks, "android-device");
+  assert.equal(check.status, "warn");
+  assert.match(check.detail, /R5CX123, emulator-5554/);
+  assert.match(check.hint ?? "", /--device/);
+});
+
 test("reserved deeplink placeholders ${token} and ${rawToken} are not flagged as missing env vars", async () => {
   const dir = makeTempDir();
   const configPath = join(dir, "config.json");

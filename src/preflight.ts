@@ -274,6 +274,7 @@ export async function runPreflight(
     login.flowPath,
     {
       env: Object.keys(resolvedFlowEnv).length > 0 ? resolvedFlowEnv : undefined,
+      platform: deps.platform,
       device: deps.device,
     },
     deps.maestroBinary,

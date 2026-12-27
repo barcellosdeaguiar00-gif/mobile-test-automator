@@ -427,12 +427,20 @@ async function checkAndroid(
     }
   }
 
-  if (serials.length >= 1) {
+  if (serials.length > 1) {
+    checks.push({
+      id: "android-device",
+      name: "Android device",
+      status: "warn",
+      detail: `${serials.length} connected Android devices: ${serials.join(", ")}`,
+      hint: "Pass --device <serial> to run. Without it Maestro takes the first one, and clearState deletes the app's data there",
+    });
+  } else if (serials.length === 1) {
     checks.push({
       id: "android-device",
       name: "Android device",
       status: "pass",
-      detail: `${serials.length} connected Android device(s): ${serials.join(", ")}`,
+      detail: `1 connected Android device: ${serials[0]}`,
     });
   } else {
     checks.push({
