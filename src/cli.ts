@@ -325,6 +325,8 @@ export async function run(
       : (configPathOrOptions ?? {});
 
   const startedAt = Date.now();
+  // File timestamps can lag Date.now(), and a skipped file would keep its secrets.
+  const artifactsSince = startedAt - 1_000;
   const warnings: string[] = [];
   const secretsToRedact: string[] = [];
   const hasExplicitEnv =
@@ -561,7 +563,7 @@ export async function run(
     redactArtifactFiles(
       [existingJunitPath, existingDebugDir].filter((p) => p !== undefined),
       dedupedSecrets,
-      startedAt,
+      artifactsSince,
     );
   } catch (err) {
     warnings.push(
@@ -584,7 +586,7 @@ export async function run(
   let textLogs: string[] = [];
   if (existingDebugDir) {
     try {
-      const collected = collectDebugArtifacts(existingDebugDir, undefined, startedAt);
+      const collected = collectDebugArtifacts(existingDebugDir, undefined, artifactsSince);
       screenshots = collected.images;
       textLogs = collected.textFiles.map((f) => f.path);
     } catch (err) {
@@ -613,7 +615,7 @@ export async function run(
         {
           flowPath,
           ...(existingDebugDir !== undefined
-            ? { debugDir: existingDebugDir, debugSinceMs: startedAt }
+            ? { debugDir: existingDebugDir, debugSinceMs: artifactsSince }
             : {}),
           ...(existingJunitPath !== undefined ? { junitPath: existingJunitPath } : {}),
           ...(dedupedSecrets.length > 0 ? { secretsToRedact: dedupedSecrets } : {}),

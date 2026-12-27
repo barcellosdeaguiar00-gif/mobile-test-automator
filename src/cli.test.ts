@@ -323,6 +323,9 @@ test("load-e2e-env.sh values are redacted from Maestro's debug files, except sho
         runMaestroFn: async () => {
           mkdirSync(debugOutput);
           writeFileSync(commands, '{"MAESTRO_PASSWORD":"hunter2-secret","MAESTRO_RETRY":"1"}');
+          // Linux timestamps files with a clock that lags Date.now() by a few milliseconds.
+          const lagging = new Date(Date.now() - 100);
+          utimesSync(commands, lagging, lagging);
           return { passed: true, exitCode: 0, stdout: "", stderr: "" };
         },
       },
