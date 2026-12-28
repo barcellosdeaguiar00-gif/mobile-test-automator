@@ -4,7 +4,7 @@ Atualizado em 2026-12-28. Handoff para quem continuar (pessoa ou agente).
 
 A `v0.2.0` está publicada no GitHub e no npm (`latest`), e a `v1` aponta para ela.
 
-O `MyMovieList-iOS` já roda o workflow em cada PR. O `MyMovieList` ainda não tem workflow chamando o `mobile-test-automator`.
+O `MyMovieList-iOS` já roda o workflow em cada PR. O `MyMovieList` tem um PR aberto com o workflow.
 
 ## `MyMovieList-iOS` (Swift nativo): integrado
 
@@ -21,20 +21,19 @@ O `MyMovieList-iOS` já roda o workflow em cada PR. O `MyMovieList` ainda não t
 
 Pendência: o `build_test.yml`, que já existia, pede runner arm64 e às vezes é cancelado após 15 min sem conseguir um. Rodar de novo resolve; se ficar frequente, trocar para `macos-15-intel`.
 
-## `MyMovieList` (KMP, Android + iOS): abrir PR, não fazer merge
+## `MyMovieList` (KMP, Android + iOS): PR aberto, não fazer merge
 
-Esta conta só tem leitura; o dono faz o merge por outra conta. Os flows `.maestro/` existem apenas em commits locais da branch `app/kmp-migration`, ainda não enviados.
-
-Bugs do app e dos flows (não da ferramenta):
-
-1. **Android, `tab_navigation.yaml`:** toca na aba antes de o app terminar de abrir. Com um `extendedWaitUntil` por "Popular" logo após o `launchApp`, passou 4 de 4 vezes (2026-12-27), tanto em `y=93%` quanto em `y=97%`. Tocar por posição continua frágil: o melhor é adicionar `Modifier.testTag(...)` em `BottomNavigation.kt` e usar `id:`.
-2. **Android, `home_loads_popular_movies.yaml`:** o `timeout: 15000` é curto para o cold start do `app-debug.apk` (~18 s). Usar 25000 ou mais.
-3. **iOS (`iosApp`), crash real (SIGABRT) ao trocar de aba:** vem do `PlistSanityCheck` do Compose Multiplatform, que normalmente aponta uma chave ausente ou errada no `Info.plist`.
+- PR: [arthuraguiar/MyMovieList#51](https://github.com/arthuraguiar/MyMovieList/pull/51), aberto em 2026-12-28 a partir de um fork. Esta conta só tem leitura; o dono faz o merge por outra conta.
+- Corrige:
+  - **iOS, crash (SIGABRT) segundos após abrir:** faltava `CADisableMinimumFrameDurationOnPhone` no `Info.plist`, que o `PlistSanityCheck` do Compose Multiplatform exige. Não depende da troca de aba.
+  - **Flows:** esperam "Popular" antes do primeiro toque, tocam na aba pelo nome (os ícones ganharam `contentDescription`) e esperam até 60 s. Os mesmos arquivos servem para Android e iOS: o `appId` é escolhido por `maestro.platform`.
+  - **Tela pequena:** em 320x640, o tamanho do emulador padrão do workflow, a imagem de Busca e Favoritos empurrava o texto para fora da tela.
+- Validado: Android em runner do GitHub com os mocks (2/2) e iOS localmente com os mocks (2/2).
+- **Não validado:** o iOS em runner do GitHub. O fork não recebeu runner arm64 em 3 tentativas, e o app não tem build x86_64 para o Simulator, então `macos-15-intel` não serve.
 
 Próximos passos:
 
-1. Corrigir os três bugs em uma branch nova.
-2. Adicionar o workflow, como no repo iOS, com os dois jobs de build.
-3. Rodar localmente antes de enviar e abrir o PR, **sem mergear**.
+1. O dono aprova a execução dos workflows no PR.
+2. Conferir o job de iOS e fazer o merge.
 
 A tabela completa de inputs está em [`adoption-guide.md`](./adoption-guide.md).
