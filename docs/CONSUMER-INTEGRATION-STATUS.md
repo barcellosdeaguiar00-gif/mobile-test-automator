@@ -1,22 +1,25 @@
 # Status da integração nos repos consumidores (MyMovieList e MyMovieList-iOS)
 
-Atualizado em 2026-12-27. Handoff para quem continuar (pessoa ou agente).
+Atualizado em 2026-12-28. Handoff para quem continuar (pessoa ou agente).
 
-**Bloqueio atual:** a `v0.2.0` ainda precisa ser publicada (item 0 de [`next-steps.md`](./next-steps.md)). A `v1` anterior a ela não funciona.
+A `v0.2.0` está publicada no GitHub e no npm (`latest`), e a `v1` aponta para ela.
 
-Nenhum dos dois repos tem ainda um workflow chamando o `mobile-test-automator`.
+O `MyMovieList-iOS` já roda o workflow em cada PR. O `MyMovieList` ainda não tem workflow chamando o `mobile-test-automator`.
 
-## `MyMovieList-iOS` (Swift nativo): push direto, sem PR
+## `MyMovieList-iOS` (Swift nativo): integrado
 
-- Branch principal: `master`. Push direto autorizado pelo dono.
+- PR: [barcellosdeaguiar00-gif/MyMovieList-iOS#2](https://github.com/barcellosdeaguiar00-gif/MyMovieList-iOS/pull/2), mergeado em 2026-12-28. Branch principal: `master`.
 - App `com.barcellosdeaguiar.MyMovieList`. Validado localmente em 2026-12-27 (iOS 26.5, build de novembro): Home e abas com a TMDB real e em passthrough, resposta mockada, erro 500 mockado e interrupção.
-- Flows prontos em `.maestro/`. O secret `TMDB_API_KEY` já está configurado.
+- O PR adicionou:
+  - `e2e/mocks/hoverfly-simulation.json`, que responde `GET api.themoviedb.org/3/movie/popular` e os pôsteres de `image.tmdb.org`. O teste não chama a TMDB.
+  - `.github/workflows/mobile-e2e.yml`: um job gera o `.app` para o Simulator e outro chama o workflow reutilizável, fixado no commit da `v0.2.0`, com `run-android: false`, `trust-hoverfly-ca: true` e `ios-runner: macos-15-intel`.
+  - `clearState: true` nos dois flows: a TMDB manda `max-age=300` e o app reaproveita a resposta em cache.
+- O build do CI usa uma chave falsa da TMDB. O E2E não usa o secret `TMDB_API_KEY` e roda também em PRs de forks. Se uma chamada escapar dos mocks, a TMDB responde 401 e o flow falha.
+- O `actions/upload-artifact` grava todos os arquivos como 644, mas o `.app` abre mesmo assim: o `simctl install` devolve o bit de execução ao binário (verificado no Xcode 27.3, iOS 27.3).
+- Execução no GitHub (`macos-15-intel`, 2026-12-28): os 2 flows passaram com os mocks. O job de E2E leva ~16 min e o de build ~9 min.
+- Na primeira execução, `tab_navigation` falhou: no runner Intel o toque em "Search" levou 29 s e se perdeu com o app ainda carregando. O flow agora espera "Popular" antes de tocar, usa `retryTapIfNoChange: true` e espera até 60 s por tela.
 
-Próximos passos:
-
-1. Criar uma simulação Hoverfly para as rotas da TMDB, para o teste não depender da API real. A rota é `GET api.themoviedb.org/3/movie/popular`. Usar `clearState: true` nos flows: a TMDB manda `max-age=300` e o app reaproveita a resposta em cache.
-2. Criar `.github/workflows/mobile-e2e.yml`: um job gera o `.app` para o Simulator e outro chama o workflow reutilizável (`@v1`) com `run-android: false`, `trust-hoverfly-ca: true`, `simulation-path` e, se não houver runner arm64, `ios-runner: macos-15-intel`.
-3. Conferir a execução no GitHub.
+Pendência: o `build_test.yml`, que já existia, pede runner arm64 e às vezes é cancelado após 15 min sem conseguir um. Rodar de novo resolve; se ficar frequente, trocar para `macos-15-intel`.
 
 ## `MyMovieList` (KMP, Android + iOS): abrir PR, não fazer merge
 
